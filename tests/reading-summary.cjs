@@ -38,9 +38,7 @@ async function noHistory(page) {
 async function summarize(page, mock, full = false) {
   const click = selector => page.locator(selector).click();
   if (full) await click('#ai-full');
-  await page.locator('#ai-base').fill(mock.endpoint);
-  await page.locator('#ai-model').fill('local-mock');
-  await page.locator('#ai-key').fill(mock.key);
+  await mock.configure();
   mock.count(0);
   await click('#ai-generate');
   if (full) {
@@ -112,12 +110,12 @@ test('summarize project files without inferring Git history', () =>
     const topics = await summarize(page, mock, true);
     assert.equal(await topics.count(), 2);
     await noHistory(page);
-    const requests = mock.calls.length;
-    assert.ok(requests > 0);
+    mock.count(1);
+    assert.match(mock.calls[0].system, /^BLOCKS\./);
     await topics.first().locator('.source').click();
     await page.locator('#ai-lines .read-line').filter({ hasText: 'export const' }).waitFor();
     await noHistory(page);
-    mock.count(requests);
+    mock.count(1);
   }, { args: dir => ['--project', dir] }));
 
 function patch(dir) {

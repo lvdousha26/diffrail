@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sync"
 
@@ -32,19 +34,35 @@ func (s *summarySession) quickResult(ctx context.Context, items []provider.Item)
 	if cached != nil {
 		return provider.Result{Groups: cached}, true, nil
 	}
+	diskKey := hex.EncodeToString(hash[:])
+	if b := s.disk.load(diskKey, 32<<10); b != nil {
+		if readJSON(bytes.NewReader(b), &cached) == nil && provider.ValidPartition(cached, len(items)) {
+			m.put(hash, cached)
+			return provider.Result{Groups: cached}, true, nil
+		}
+		s.disk.warning.Store(true)
+	}
 	result, err := s.client.Summarize(ctx, s.lang, items)
 	if err == nil {
-		m.mu.Lock()
-		if len(m.results) >= 1024 {
-			for k := range m.results {
-				delete(m.results, k)
-				break
-			}
+		m.put(hash, result.Groups)
+		if s.disk != nil {
+			data, _ := json.Marshal(result.Groups)
+			s.disk.save(ctx, diskKey, data)
 		}
-		m.results[hash] = result.Groups
-		m.mu.Unlock()
 	}
 	return result, false, err
+}
+
+func (m *quickMemo) put(hash [32]byte, groups []provider.Group) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.results) >= 1024 {
+		for k := range m.results {
+			delete(m.results, k)
+			break
+		}
+	}
+	m.results[hash] = groups
 }
 
 // A sibling may have changed since this node was created. Never mix

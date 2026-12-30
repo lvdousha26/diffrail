@@ -73,9 +73,7 @@ async function review(page, _, mock) {
     assert.equal(await page.locator('#split').textContent(), zh ? '并排' : 'Split');
     await page.locator('#files .file').filter({ hasText: 'alpha.js' }).click();
     await click('#ai-toggle');
-    await page.locator('#ai-base').fill(mock.endpoint);
-    await page.locator('#ai-model').fill('local-mock');
-    await page.locator('#ai-key').fill(mock.key);
+    await mock.configure();
     await click('#ai-all');
     await click('#ai-generate');
     await topic('All rules').waitFor();
@@ -114,6 +112,14 @@ async function review(page, _, mock) {
   const outer = topic('Outer rules');
   await outer.waitFor();
   mock.count(4);
+  // The same path appears in multiple topics. Keyboard activation without
+  // hovering must take us to that topic's hunk, not just the right file.
+  for (const [row, rule] of [[topic('Middle rule'), 2], [outer, 1]]) {
+    await row.locator('.topic-file').press('Enter');
+    await patch.locator('.pointed').filter({ hasText: '(' + rule + ')' }).waitFor();
+    assert.equal(await page.locator('.topic-parent b').textContent(), 'All rules');
+    mock.count(4);
+  }
   await page.setViewportSize({ width: 2560, height: 1440 });
   const source = outer.locator('.source');
   for (const layout of ['unified', 'split']) {

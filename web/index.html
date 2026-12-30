@@ -179,6 +179,11 @@
             <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096">
           </label>
           <p class="ai-note"><i data-icon="lock"></i><span data-t="The key stays in memory and expires after 30 minutes of inactivity."></span></p>
+          <div class="ai-cache">
+            <label><input type="checkbox" id="ai-persist" autocomplete="off" aria-describedby="ai-cache-note"><span data-t="Reuse topics across sessions"></span></label>
+            <button id="ai-clear-cache" data-t="Clear disk cache"></button>
+          </div>
+          <p id="ai-cache-note" class="ai-note" data-t="Saves summaries locally as plain text. They may contain sensitive details."></p>
           <p class="ai-disclosure" id="ai-disclosure"></p>
           <div id="ai-notice" role="status" hidden></div>
           <div class="ai-actions">

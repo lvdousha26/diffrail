@@ -1,4 +1,4 @@
-import { t, readPref, remember } from './ui.mjs';
+import { t, readPref, remember, toast } from './ui.mjs';
 
 const [linkToken, linkView = ''] = location.hash.slice(1).split('.');
 const token = linkToken || readPref('session', '');
@@ -58,7 +58,10 @@ export async function post(endpoint, body, signal) {
     body: JSON.stringify(body), keepalive: endpoint === 'ai/forget',
   });
   if (res.status === 204) return;
-  return endpoint === 'patch' ? res.text() : res.json();
+  if (endpoint === 'patch') return res.text();
+  const result = await res.json();
+  if (result?.cacheWarning) toast('topic cache unavailable');
+  return result;
 }
 
 export function fileRequest(endpoint, file, mode, extra = {}, signal) {

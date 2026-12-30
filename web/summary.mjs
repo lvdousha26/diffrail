@@ -10,6 +10,7 @@ const scope = $('ai-scope');
 const key = $('ai-key');
 const base = $('ai-base');
 const model = $('ai-model');
+const persist = $('ai-persist');
 
 const usage = { calls: 0, total: 0, prompt: 0, completion: 0, unknown: 0, interrupted: 0 };
 
@@ -86,7 +87,8 @@ export class Summary {
         'Send subsequent changes to this provider while this panel is open? Additional charges may apply.');
       this.auto(e.target.checked && confirm(warn));
     };
-    $('ai-forget').onclick = () => this.forget();
+    $('ai-forget').onclick = () => this.forget(true);
+    $('ai-clear-cache').onclick = () => this.clearCache();
     $('ai-prefetch').title = tr('预取当前层下的子主题，最多多发 4 次请求', 'Up to 4 extra requests for the next level');
     window.addEventListener('pagehide', () => {
       key.value = '';
@@ -163,14 +165,33 @@ export class Summary {
   }
 
   lock(locked) {
-    base.readOnly = model.readOnly = key.disabled = locked;
+    base.readOnly = model.readOnly = key.disabled = persist.disabled = locked;
     key.placeholder = locked ? tr('已在本机会话中配置', 'Configured for this session') :
       tr('本机接口可留空', 'Optional for local servers');
     $('ai-forget').hidden = !locked;
+    $('ai-forget').textContent = locked && persist.checked ?
+      tr('清除密钥与当前缓存', 'Clear key & source cache') : t('Clear key');
   }
 
-  async forget() {
+  async clearCache() {
+    if (!confirm(tr('清除本机所有 Diffrail 主题缓存并结束当前模型会话？', 'Clear all Diffrail topics on this device and end the current model session?'))) return;
+    const setup = $('ai-setup');
+    setup.inert = true;
+    try {
+      if (this.session) await this.forget();
+      await post('ai/cache/clear', { all: true });
+      persist.checked = false;
+      notice(tr('磁盘缓存已清除。', 'Disk cache cleared.'));
+    } catch {
+      notice(tr('无法确认磁盘缓存已清除，请检查缓存目录权限。', 'Could not clear the disk cache. Check directory permissions.'));
+    } finally {
+      setup.inert = false;
+    }
+  }
+
+  async forget(explicit = false) {
     const session = this.session;
+    const purge = explicit && persist.checked;
     this.cancel();
     this.session = this.tree = this.full = this.selection = this.last = null;
     this.auto(false);
@@ -179,9 +200,10 @@ export class Summary {
     this.setup();
     if (!session) return;
     try {
-      await post('ai/forget', { session });
+      await post('ai/forget', { session, purge });
     } catch (e) {
-      if (e.status !== 410) notice(tr('无法确认已清除。关闭 Diffrail 进程可结束会话。', 'Could not confirm removal. Quit Diffrail to end the session.'));
+      if (purge) notice(tr('无法确认当前缓存已清除。可使用「清除磁盘缓存」。', 'Could not confirm removal. Use Clear disk cache to retry.'));
+      else if (e.status !== 410) notice(tr('无法确认已清除。关闭 Diffrail 进程可结束会话。', 'Could not confirm removal. Quit Diffrail to end the session.'));
     }
   }
 
@@ -227,7 +249,7 @@ export class Summary {
     pressed('ai-demand', !enabled);
     pressed('ai-prefetch', enabled);
     $('ai-cost').textContent = this.every ?
-      tr('先逐块总结，再合并主题。相同内容会复用摘要。', 'Summarize each block, then combine the results. Identical blocks reuse prior summaries.') : enabled ?
+      tr('小改动一次建树，大改动最多 3 批并发，再合并摘要。', 'One request for small reviews. Larger reviews run up to 3 batches at once, then merge summaries.') : enabled ?
       tr('每层最多多发 4 次请求，打开子主题更快。', 'Up to 4 extra requests per level for faster navigation.') :
       tr('先请求一次，展开新主题时再计费。', 'One initial request. Opening a new topic may incur another charge.');
     if (this.page === 'tree' && !this.full && !this.changed?.size) this.tree?.mode(enabled);
@@ -308,7 +330,7 @@ export class Summary {
     notice();
     try {
       // Creating the local session is separate from spending the first request.
-      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, full });
+      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, full, persist: persist.checked });
       if (this.starting !== ticket) {
         post('ai/forget', { session: info.session }).catch(() => {});
         return;
@@ -517,7 +539,8 @@ export class Summary {
       for (const g of current.groups) {
         g.outdated = !!this.changed?.size && (g.paths || [g.path]).some(path => this.changed.has(path));
       }
-        next.append(topics(this.tree, node => this.source(node, Math.max(0, node.paths?.indexOf(node.path) ?? 0)), this.related, this.kind === 'document'));
+      const read = (node, file = Math.max(0, node.paths?.indexOf(node.path) ?? 0)) => this.source(node, file);
+      next.append(topics(this.tree, read, this.related, this.kind === 'document'));
       if (skipped && trail.length === 1) {
         next.append(element('p', 'ai-status', tr(`已跳过 ${skipped} 个敏感或非文本文件`,
           `Skipped ${skipped} sensitive or non-text files`)));
@@ -532,11 +555,18 @@ export class Summary {
       restart.onclick = () => this.tree.resume();
       next.append(element('p', 'ai-status', current.error || tr('已停止生成', 'Stopped')), restart);
     }
-    const focused = content.contains(document.activeElement) && [...content.querySelectorAll('button')].indexOf(document.activeElement);
+    const focused = document.activeElement;
+    const row = focused.closest('.topic');
+    const index = row ? [...content.querySelectorAll('.topics > li')].indexOf(row) : -1;
     this.related();
     content.replaceChildren(next);
     if (current !== this.last || !current.groups) $('ai-scroll').scrollTop = 0;
-    else if (focused !== false) content.querySelectorAll('button')[focused]?.focus({ preventScroll: true });
+    else if (index >= 0) {
+      // An outdated sibling may have lost all its buttons. Keep focus on
+      // the same topic and file instead of using a global button index.
+      const buttons = content.querySelectorAll('.topics > li')[index]?.querySelectorAll('button') || [];
+      [...buttons].find(b => b.className === focused.className && b.dataset.path === focused.dataset.path)?.focus({ preventScroll: true });
+    } else if (focused.id && focused.closest('.block-pages')) $(focused.id)?.focus({ preventScroll: true });
     this.last = current;
     this.onRendered?.();
   }

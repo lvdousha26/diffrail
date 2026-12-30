@@ -30,6 +30,11 @@ func interleave(count, width int) []provider.Group {
 
 func reuseClient(t *testing.T) *provider.Client {
 	t.Helper()
+	return fullClient(t, nil)
+}
+
+func fullClient(t *testing.T, intercept func(http.ResponseWriter, *http.Request, []provider.Item, string) bool) *provider.Client {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []struct{ Content string } }
 		var input struct{ Items []provider.Item }
@@ -38,9 +43,13 @@ func reuseClient(t *testing.T) *provider.Client {
 			t.Error("invalid summary request")
 			return
 		}
-		n := len(input.Items)
+		n, system := len(input.Items), req.Messages[0].Content
+		if intercept != nil && intercept(w, r, input.Items, system) {
+			return
+		}
 		var groups []provider.Group
-		if strings.Contains(req.Messages[0].Content, "BLOCKS") {
+		tree := strings.HasPrefix(system, "TREE.")
+		if tree || strings.Contains(system, "BLOCKS") {
 			for _, item := range input.Items {
 				// Distinct replies even for two occurrences of the same content.
 				title := fmt.Sprintf("Change %s %d", item.Label, item.ID)
@@ -57,7 +66,12 @@ func reuseClient(t *testing.T) *provider.Client {
 			}
 			groups = interleave(n, (n+3)/4)
 		}
-		data, err := json.Marshal(map[string]any{"groups": groups})
+		response := map[string]any{"groups": groups}
+		if tree {
+			slices.Reverse(groups)
+			response["topics"] = interleave(n, (n+3)/4)
+		}
+		data, err := json.Marshal(response)
 		if err != nil {
 			t.Error(err)
 			return

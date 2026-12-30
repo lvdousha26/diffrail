@@ -41,13 +41,24 @@ async function localURL(server) {
   }
 }
 
-async function runBrowser(fixture, review, { git = true, args = dir => [dir], locale = 'en-US' } = {}) {
+async function runBrowser(fixture, review, { git = true, args = dir => [dir], locale = 'en-US', cacheHome = false } = {}) {
   const temp = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(temp, 'diffrail-browser-'));
   let browser, server, closed;
   try {
     const data = fixture(dir, git ? initRepo(dir) : undefined);
-    server = spawn(exe, ['--no-open', ...args(dir, data)], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    let env;
+    if (cacheHome) {
+      // Keep disk-cache tests away from the user's cache and the Git diff.
+      assert.ok(git, 'isolated cache requires a Git fixture');
+      const cache = path.join(dir, '.git', 'cache');
+      env = { ...process.env, LOCALAPPDATA: cache, XDG_CACHE_HOME: cache };
+      for (const name of Object.keys(env)) {
+        if (name.toUpperCase() === 'LOCALAPPDATA') env[name] = cache;
+      }
+      if (process.platform === 'darwin') env.HOME = cache;
+    }
+    server = spawn(exe, ['--no-open', ...args(dir, data)], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
     closed = new Promise(resolve => server.once('close', resolve));
     const url = await localURL(server);
     browser = await chromium.launch({ headless: true });
@@ -79,6 +90,7 @@ async function runBrowser(fixture, review, { git = true, args = dir => [dir], lo
 
 async function runModelBrowser(fixture, reply, review, options) {
   const calls = [];
+  let held;
   const key = randomUUID();
   const mock = { calls, key };
   const checkCalls = () => {
@@ -110,13 +122,17 @@ async function runModelBrowser(fixture, reply, review, options) {
         const { items } = JSON.parse(messages[1].content);
         const system = messages[0].content;
         const authorized = req.headers.authorization === 'Bearer ' + key;
-        const interrupted = calls.length + 1 === mock.holdAt;
+        const interrupted = !!held;
         calls.push({ url: req.url, authorized, body, model, items, system, interrupted });
-        if (interrupted) return server.emit('blocked', res);
-        const groups = reply(items, calls.length, system);
+        if (interrupted) {
+          held.push(res);
+          return server.emit('blocked');
+        }
+        const result = reply(items, calls.length, system);
+        const content = JSON.stringify(Array.isArray(result) ? { groups: result } : result);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ groups }) } }],
+          choices: [{ finish_reason: 'stop', message: { content } }],
           usage: { prompt_tokens: 101, completion_tokens: 23, total_tokens: 124 },
         }));
       } catch {
@@ -129,18 +145,28 @@ async function runModelBrowser(fixture, reply, review, options) {
     await once(server, 'listening');
     mock.endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
     await runBrowser(modelFixture, async (page, data) => {
+      mock.configure = async () => {
+        await page.locator('#ai-base').fill(mock.endpoint);
+        await page.locator('#ai-model').fill('local-mock');
+        await page.locator('#ai-key').fill(mock.key);
+      };
       // Refuse any test configuration that could contact a real endpoint.
       await page.route(new URL('/api/ai/start', page.url()).href, async route => {
         const { baseUrl, session } = route.request().postDataJSON();
         await mock.pause;
         return baseUrl === mock.endpoint || (!baseUrl && session) ? route.continue() : route.abort();
       });
-      mock.stopDuring = async (action, offset = 1, interrupt = () => page.locator('#ai-stop').click()) => {
+      // Hold all requests so concurrency and cancellation are observable
+      // independently of arrival order and loopback response timing.
+      mock.stopDuring = async (action, width = 1, interrupt = () => page.locator('#ai-stop').click()) => {
         const watch = (target, event) => once(target, event, { signal: AbortSignal.timeout(10000) });
-        mock.holdAt = calls.length + offset;
-        const [[response]] = await Promise.all([watch(server, 'blocked'), action()]);
-        await Promise.all([watch(response, 'close'), interrupt()]);
-        mock.count(mock.holdAt);
+        const expected = calls.length + width;
+        held = [];
+        await action();
+        while (held.length < width) await watch(server, 'blocked');
+        await Promise.all([...held.map(response => watch(response, 'close')), interrupt()]);
+        held = null;
+        mock.count(expected);
       };
       await review(page, data, mock);
       checkCalls();

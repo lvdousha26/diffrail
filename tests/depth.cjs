@@ -37,9 +37,7 @@ async function review(page, _, mock) {
   await click('#live[aria-pressed="true"]');
   await click('#ai-toggle');
   await click('#ai-full');
-  await page.locator('#ai-base').fill(mock.endpoint);
-  await page.locator('#ai-model').fill('local-mock');
-  await page.locator('#ai-key').fill(mock.key);
+  await mock.configure();
   await click('#ai-all');
   await click('#ai-generate');
   await page.locator('#full-progress').filter({ hasText: '0 / 130' }).waitFor();

@@ -282,6 +282,11 @@ dialog::backdrop { background: #15192f47 }
   #labels>div { padding: 0 8px; font-size: 10.5px; gap: 4px }
   .hunk { padding-left: 7px }
 }
+.ai-cache, .ai-cache label { display: flex; align-items: center; gap: 7px; font-size: 13px }
+.ai-cache { justify-content: space-between; flex-wrap: wrap; margin: -4px 0 10px }
+.ai-cache label { cursor: pointer }
+#summary #ai-persist { margin: 0; padding: 0; width: 14px; height: 14px; accent-color: var(--accent) }
+#ai-clear-cache { height: 25px; padding-inline: 5px; font-size: 12px; color: var(--muted) }
 @media (prefers-reduced-motion: reduce) {
   .busy svg { animation: none }
 }

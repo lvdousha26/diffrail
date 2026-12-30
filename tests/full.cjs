@@ -5,7 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { runModelBrowser } = require('./harness.cjs');
 
-const changes = Array.from({ length: 25 }, (_, i) =>
+const changes = Array.from({ length: 37 }, (_, i) =>
   i === 12 ? 'if (!isAdmin) return denyAccess()' : 'checkedAction(' + i + ')');
 const before = i => 'legacyAction(' + i + ')';
 
@@ -61,7 +61,7 @@ async function review(page, write, mock) {
   const topics = page.locator('.topic');
   const first = topics.first();
   const progress = n => page.locator('#full-progress').filter({
-    hasText: new RegExp('\\b' + n + '\\s*/\\s*25\\b'),
+    hasText: new RegExp('\\b' + n + '\\s*/\\s*' + changes.length + '\\b'),
   }).waitFor();
   const noBorder = async selector => {
     const style = await page.locator(selector).first().evaluate(el => {
@@ -81,9 +81,7 @@ async function review(page, write, mock) {
   await click('#ai-full');
   await page.locator('#ai-full[aria-pressed="true"]').waitFor();
   assert.doesNotMatch(await page.locator('#ai-title').textContent(), /AI\s*(summary|摘要)/i);
-  await page.locator('#ai-base').fill(mock.endpoint);
-  await page.locator('#ai-model').fill('local-mock');
-  await page.locator('#ai-key').fill(mock.key);
+  await mock.configure();
   await click('#ai-all');
   await click('#ai-generate');
   await progress(0);
@@ -91,15 +89,24 @@ async function review(page, write, mock) {
 
   await budget.fill('1');
   const [paused] = await Promise.all([page.waitForResponse('**/api/ai/step'), run()]);
-  assert.equal((await paused.json()).phase, 'budget');
+  const plan = await paused.json();
+  assert.equal(plan.phase, 'budget');
+  assert.equal(plan.strategy, 'batch');
   count(0);
+  // A narrow budget must restrict the wave to one batch even when four
+  // are ready. After lifting that limit, stop all three pending requests.
+  await budget.fill(String(plan.nextCost));
+  await run();
+  await progress(12);
+  await page.locator('#full-run').waitFor();
+  count(1);
   await budget.fill('');
-  // Stop while the second batch is in flight. The first must not be resent.
-  await mock.stopDuring(run, 2);
-  await progress(calls[0].items.length);
+  await mock.stopDuring(run, 3);
+  assert.deepEqual(calls.slice(1).map(call => call.items.length).sort((a, b) => a - b), [1, 12, 12]);
+  await progress(12);
   await run();
   await first.waitFor();
-  await progress(25);
+  await progress(changes.length);
   const requests = calls.length;
   checkCoverage(calls);
   const roots = await topics.count();
@@ -134,11 +141,11 @@ async function review(page, write, mock) {
   await page.locator('#refresh.busy').waitFor({ state: 'hidden' });
   await click('#ai-full');
   await click('#ai-generate');
-  await progress(24);
+  await progress(changes.length - 1);
   count(requests);
   await run();
   await first.waitFor();
-  await progress(25);
+  await progress(changes.length);
   const fresh = calls.slice(requests).filter(call => call.system.includes('BLOCKS')).flatMap(call => call.items);
   assert.equal(fresh.length, 1);
   assert.ok(fresh[0].evidence.includes(revised));

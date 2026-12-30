@@ -5,6 +5,7 @@ import { Rail } from './rail.mjs';
 import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
 import { Summary } from './summary.mjs';
+import { selectTopicFile } from './summary-view.mjs';
 import { HoverLinks } from './hover.mjs';
 import { updateCommits } from './commits.mjs';
 
@@ -30,7 +31,8 @@ let mode = sourceID ? 'all' : readPref('mode', 'all'), snapshot, active, loading
 const pathKey = () => 'path-' + (sourceID || mode);
 setupSources(() => !editor.active && !editor.busy);
 const summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths));
-const links = new HoverLinks($('patch'), $('ai-content'), preview);
+const links = new HoverLinks($('patch'), $('ai-content'), preview, summary.related);
+links.bindScroll($('ai-scroll'));
 summary.onRendered = () => {
   const groups = !$('summary').hidden && summary.page === 'tree' ? summary.tree?.current.groups : null;
   if (groups !== links.groups) viewer.clearExcerpt();
@@ -147,6 +149,7 @@ async function select(file, restore = false, retry = true) {
   $('review').disabled = false;
   active = file;
   links.select(file?.path);
+  selectTopicFile(file?.path);
   summary.update();
   remember(pathKey(), file?.path ?? '');
   rail.highlight(file?.path, !restore);

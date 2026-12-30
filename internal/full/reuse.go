@@ -51,12 +51,16 @@ func (j *Job) remember() {
 	}
 	h := history{leaves: make(map[string]*recipe, j.Total)}
 	h.roots = h.record(j.level)
-	j.memo.mu.Lock()
-	defer j.memo.mu.Unlock()
-	if j.path == "" {
-		j.memo.all = h
+	j.memo.setHistory(j.path, h)
+}
+
+func (m *Memo) setHistory(path string, h history) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if path == "" {
+		m.all = h
 	} else {
-		j.memo.file, j.memo.filePath = h, j.path
+		m.file, m.filePath = h, path
 	}
 }
 

@@ -19,9 +19,10 @@ import (
 )
 
 type testProgress struct {
-	Phase                          string
+	Phase, Strategy                string
 	Cursor, Total, Covered, Reused int
 	Skipped, Failed, Estimate      int
+	Calls, Spent                   int
 	Groups                         []topic
 }
 
@@ -199,21 +200,37 @@ func TestFullCoverage(t *testing.T) {
 	id := c.call(t, "start", c.start, 200).Session
 	defer func() { c.call(t, "forget", map[string]any{"session": id}, 204) }()
 	plan := c.plan(t, id)
-	if plan.Total != blocks || plan.Skipped != 3 || plan.Estimate < 1 || plan.Reused != 0 || calls.Load() != 0 {
+	if plan.Strategy != "batch" || plan.Total != blocks || plan.Skipped != 3 || plan.Estimate < 1 || plan.Reused != 0 || calls.Load() != 0 {
 		t.Fatalf("bad local plan: %+v", plan)
 	}
 	paused := c.step(t, id, plan.Cursor, 1)
-	if paused.Phase != "budget" || calls.Load() != 0 {
+	if paused.Phase != "budget" || paused.Cursor != plan.Cursor || paused.Spent != 0 || calls.Load() != 0 {
 		t.Fatal("underfunded request was sent")
 	}
 	retried := false
 	finish := func(p testProgress) testProgress {
 		t.Helper()
 		for range 50 {
+			// The initial 26 blocks fit in three parallel packets. Subsequent
+			// merges, retries and the one changed block each need just one call.
+			want := 1
+			if p.Strategy == "cached" {
+				want = 0
+			} else if p.Covered == 0 {
+				want = 3
+			}
 			previous, count := p.Cursor, calls.Load()
 			p = c.step(t, id, previous, 0)
-			if calls.Load()-count > 1 {
-				t.Fatal("multiple model requests in one step")
+			if int(calls.Load()-count) != want || p.Cursor != previous+want || p.Calls != p.Cursor || p.Spent != p.Calls*123 {
+				t.Fatalf("expected %d requests after cursor %d, got %+v", want, previous, p)
+			}
+			// A cursor inside a multi-packet step must not resend a packet.
+			count = calls.Load()
+			for cursor := previous; cursor < p.Cursor; cursor++ {
+				duplicate := c.step(t, id, cursor, 0)
+				if duplicate.Cursor != p.Cursor || duplicate.Spent != p.Spent || duplicate.Phase != p.Phase || calls.Load() != count {
+					t.Fatalf("replayed cursor %d advanced twice: %+v", cursor, duplicate)
+				}
 			}
 			switch p.Phase {
 			case "error":
@@ -229,10 +246,6 @@ func TestFullCoverage(t *testing.T) {
 			case "blocks", "merge":
 			default:
 				t.Fatalf("unexpected step: %+v", p)
-			}
-			count = calls.Load()
-			if duplicate := c.step(t, id, previous, 0); duplicate.Cursor != p.Cursor || calls.Load() != count {
-				t.Fatal("replayed cursor advanced twice")
 			}
 		}
 		t.Fatal("full summary never finished")
@@ -253,7 +266,7 @@ func TestFullCoverage(t *testing.T) {
 		return c.plan(t, id)
 	}
 	cached := restart(c.start["tag"].(string))
-	if cached.Reused != blocks || cached.Estimate != 0 || calls.Load() != count {
+	if cached.Strategy != "cached" || cached.Reused != blocks || cached.Estimate != 0 || calls.Load() != count {
 		t.Fatalf("unchanged review should be free: %+v", cached)
 	}
 	done = finish(cached)
@@ -267,7 +280,7 @@ func TestFullCoverage(t *testing.T) {
 	c.call(t, "step", stale, 409)
 	next := restart(tag)
 	c.call(t, "step", stale, 410)
-	if next.Reused != blocks-1 || next.Estimate >= plan.Estimate || calls.Load() != count {
+	if next.Strategy != "batch" || next.Reused != blocks-1 || next.Estimate >= plan.Estimate || calls.Load() != count {
 		t.Fatalf("expected reuse of every unchanged block: %+v", next)
 	}
 	finish(next)

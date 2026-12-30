@@ -20,8 +20,7 @@
 .ai-head { height: 49px; flex: none; padding: 0 12px 0 19px; font-size: 14px; border-bottom: 1px solid var(--edge) }
 #ai-back { margin-left: -9px }
 #ai-controls { min-height: 54px; padding: 9px 18px; justify-content: space-between; border-bottom: 1px solid var(--edge); color: var(--muted) }
-#ai-scope, .topic-meta>:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-#ai-scope { font-size: 12px; font-variant-numeric: tabular-nums }
+#ai-scope { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; font-variant-numeric: tabular-nums }
 .ai-head #ai-controls { flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0 }
 .ai-head #ai-controls + .spacer { display: none }
 .ai-head #ai-scope { color: var(--ink); font-size: 13px; font-weight: 600 }
@@ -67,19 +66,21 @@
 .topic + .topic::before {
   content: ""; position: absolute; inset: 0 12px auto; height: 1px; background: var(--edge);
 }
-.topic:is(.linked,:focus-within) {
+.topic.linked, .topics:not(:has(.linked)) > .topic:has(:focus-visible) {
   z-index: 1; background: color-mix(in srgb, var(--tint) 28%, var(--paper));
   box-shadow: 0 7px 22px light-dark(#24284921,#0007), 0 1px 5px light-dark(#24284912,#0004);
+  &::before, & + .topic::before { opacity: 0 }
+  & :is(b,.drill i) { color: var(--accent) }
+  & .impact { color: var(--ink) }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(-2px) scale(var(--zoom));
+    /* Keep file names and Source under the pointer as a card grows. */
+    & .topic-meta { transform: scale(calc(1 / var(--zoom))) }
+  }
 }
-.topic:is(.linked,:focus-within)::before, .topic:is(.linked,:focus-within) + .topic::before { opacity: 0 }
-.topic:is(.linked,:focus-within) :is(b,.drill i) { color: var(--accent) }
-.topic:is(.linked,:focus-within) .impact { color: var(--ink) }
 @media (prefers-reduced-motion: no-preference) {
   .topic { --zoom: 1.065; transition: box-shadow .16s, transform .16s ease-out, background-color .16s }
-  .topic:is(.linked,:focus-within) { transform: translateY(-2px) scale(var(--zoom)) }
-  /* Keep Source under the pointer even when a wide topic grows by 70px. */
   .topic-meta { transition: transform .16s ease-out }
-  .topic:is(.linked,:focus-within) .topic-meta { transform: scale(calc(1 / var(--zoom))) }
 }
 .topic .drill {
   display: grid; grid-template-columns: 23px minmax(0,1fr) 17px; gap: 11px; width: calc(100% + 16px);
@@ -87,15 +88,28 @@
   text-align: left; white-space: normal; user-select: text; line-height: 1.5; color: var(--ink);
 }
 .topic .drill:hover:not(:disabled) { background: transparent }
-.topic .drill:hover b, .topic .drill:hover i, .topic .drill:focus-visible b { color: var(--accent) }
 .ordinal { font: 600 16px/31px var(--mono); letter-spacing: -.3px; color: var(--accent) }
 .topic-copy { overflow-wrap: anywhere }
 .topic-copy b, .topic-parent b { font-size: clamp(22px, 1.56vw, 27px); font-weight: 650; line-height: 1.38; letter-spacing: -.2px; text-wrap: pretty }
 .impact { display: block; font-size: clamp(17px, 1.24vw, 21px); line-height: 1.55; font-weight: 400; color: var(--muted); margin-top: 8px; text-wrap: pretty }
 .drill i { color: var(--faint); margin-top: 6px }
-.topic-meta { padding-left: 34px; flex-wrap: wrap; gap: 3px 10px; font-size: 13px; color: var(--muted); min-height: 26px; margin-top: 4px }
-.topic-meta .mono { font-family: var(--mono) }
-.topic-meta .multi { flex: none; margin-left: -5px }
+.topic-meta { padding-left: 34px; flex-wrap: wrap; gap: 5px 7px; font-size: 13px; color: var(--muted); min-height: 26px; margin-top: 7px }
+.topic-files, .topic-links { display: contents }
+.topic-file, .topic-more {
+  display: block; overflow: hidden; text-overflow: ellipsis; max-width: 100%; height: 25px;
+  padding: 0 7px; background: var(--soft); border-radius: 5px; font: 12.5px var(--mono);
+}
+.topic-more { font: 600 12px var(--sans) }
+.topic-file.file-slot { width: 17ch }
+.topic-file[aria-current=true], .topic-file:hover:not(:disabled), .topic-more:hover:not(:disabled) {
+  background: var(--tint); color: var(--accent)
+}
+.topic-file[aria-current=true] { box-shadow: inset 0 0 0 1px var(--accent-edge) }
+.topic-files.expanded, .topic-files.expanded .topic-links {
+  display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; min-width: 0; gap: inherit;
+}
+.topic-pager { display: flex; align-items: center; font: 12px var(--mono) }
+.topic-pager .square { width: 26px; height: 26px }
 .topic-meta .stats { flex: none; font-size: 12px }
 .topic-meta .line-count { flex: none; font-variant-numeric: tabular-nums }
 .topic-meta .sample { flex: none; color: var(--muted); text-decoration: underline dotted var(--border); text-underline-offset: 3px }
@@ -162,7 +176,7 @@
   .topic { margin: 0; padding: 18px 11px 14px }
   .topic-copy b, .topic-parent b { font-size: 20px }
   .impact { font-size: 16px }
-  .topic-meta { padding-left: 0; column-gap: 7px }
+  .topic-meta { padding-left: 0 }
   #top { padding: 0 6px }
   #layout button { padding: 0 6px }
   #live { width: 23px }

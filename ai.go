@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,10 @@ type summarySession struct {
 	lastUse         time.Time
 	memo            *full.Memo
 	quick           *quickMemo
+	providerID      string
+	disk            *topicCache
+	fullReview      bool
+	skipped         int
 	root            *summaryNode
 	job             *full.Job
 	operation       sync.Mutex
@@ -110,6 +115,7 @@ type summaryConfig struct {
 	Path    string `json:"path"`
 	Lang    string `json:"lang"`
 	Full    bool   `json:"full"`
+	Persist bool   `json:"persist"`
 }
 
 // startSummary only authorizes a scope. No model request is made here.
@@ -125,7 +131,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.mu.Lock()
-	files, tag := v.files, v.tag
+	files, tag, probe := v.files, v.tag, v.probe
 	v.mu.Unlock()
 	if _, ok := files[q.Path]; q.Tag != tag || q.Path != "" && !ok {
 		fail(w, http.StatusConflict, review.ErrStale.Error())
@@ -157,7 +163,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(),
-		path: q.Path, revision: files[q.Path].Revision}
+		path: q.Path, revision: files[q.Path].Revision, fullReview: q.Full, skipped: skipped}
 	if q.Session != "" {
 		previous := ss.entries[q.Session]
 		if previous == nil {
@@ -165,7 +171,8 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.client = previous.client
-		if s.lang == previous.lang && s.mode == previous.mode {
+		s.providerID = previous.providerID
+		if s.lang == previous.lang && s.mode == previous.mode && q.Persist == (previous.disk != nil) {
 			s.memo = previous.memo
 			s.quick = previous.quick
 		}
@@ -178,6 +185,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		}
 		client.SetSource(a.repo.Kind)
 		s.client = client
+		s.providerID = fingerprint(strings.TrimSpace(q.BaseURL), strings.TrimSpace(q.Model))
 	}
 	if len(ss.entries) >= 8 {
 		fail(w, http.StatusTooManyRequests, "too many AI sessions")
@@ -193,11 +201,21 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	if s.quick == nil {
 		s.quick = &quickMemo{results: make(map[[32]byte][]provider.Group)}
 	}
-	if q.Full {
-		if s.memo == nil {
-			s.memo = &full.Memo{}
+	if q.Full && s.memo == nil {
+		s.memo = &full.Memo{}
+	}
+	if q.Persist {
+		// A checkout has a stable absolute directory across edits. For imports
+		// the directory is just a display name, so also bind to the content.
+		if a.repo.Kind == "" {
+			probe = ""
 		}
-		s.job = full.New(s.client, s.lang, skipped, s.memo, s.path)
+		s.disk = &topicCache{
+			owner:      s.ctx,
+			source:     fingerprint(a.repo.Kind, a.repo.Dir, probe),
+			namespace:  fingerprint(s.providerID, s.lang, s.mode, s.path),
+			generation: cacheGeneration.Load(),
+		}
 	}
 	s.expiry = time.AfterFunc(sessionLifetime, func() { ss.expire(id) })
 	ss.entries[id] = s
@@ -211,6 +229,7 @@ type summaryQuery struct {
 	Page    int    `json:"page"`
 	Cursor  *int   `json:"cursor"`
 	Budget  int    `json:"budget"`
+	Purge   bool   `json:"purge"`
 }
 
 // A writer touching another file must not cancel an in-flight single-file
@@ -241,7 +260,7 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 	step := r.URL.Path == "/api/ai/step"
 	plan := r.URL.Path == "/api/ai/plan"
 	summarize := r.URL.Path == "/api/ai/summarize"
-	if q.Session == "" || (q.Node == "") != (plan || step || forget) || !source && q.File != 0 || !source && !summarize && q.Page != 0 ||
+	if q.Session == "" || q.Purge && !forget || (q.Node == "") != (plan || step || forget) || !source && q.File != 0 || !source && !summarize && q.Page != 0 ||
 		step != (q.Cursor != nil) || step && *q.Cursor < 0 || q.Budget < 0 || !step && q.Budget != 0 {
 		fail(w, http.StatusBadRequest, "invalid summary request")
 		return
@@ -252,6 +271,10 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if forget {
+		if q.Purge && s.disk != nil && purgeCache(s.disk.source+"-") != nil {
+			fail(w, http.StatusInternalServerError, errCache.Error())
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -328,7 +351,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		s.mu.Unlock()
 		sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "cached": true})
 		return
-	case s.job != nil:
+	case s.fullReview:
 		s.mu.Unlock()
 		summaryError(w, full.ErrNotReady)
 		return
@@ -375,7 +398,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		node.groups = append(node.groups, group)
 	}
 	s.mu.Unlock()
-	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": cached})
+	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": cached, "cacheWarning": s.cacheWarning()})
 }
 
 func summaryError(w http.ResponseWriter, err error) {

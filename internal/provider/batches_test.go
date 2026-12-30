@@ -19,17 +19,66 @@ func batchItems(n int) []Item {
 	return items
 }
 
-func groupReply(t *testing.T, parts ...[]int) string {
-	t.Helper()
+func testGroups(parts ...[]int) []Group {
 	groups := make([]Group, len(parts))
 	for i, ids := range parts {
 		groups[i] = Group{Title: fmt.Sprintf("Change %d", ids[0]), Impact: "Requests end sooner.", IDs: ids}
 	}
-	content, err := json.Marshal(map[string][]Group{"groups": groups})
+	return groups
+}
+
+func groupReply(t *testing.T, parts ...[]int) string {
+	t.Helper()
+	return modelReply(t, map[string][]Group{"groups": testGroups(parts...)})
+}
+
+func modelReply(t *testing.T, answer map[string][]Group) string {
+	t.Helper()
+	content, err := json.Marshal(answer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return envelope(string(content), "stop")
+}
+
+func TestTreeRequest(t *testing.T) {
+	leaves := testGroups([]int{5}, []int{3}, []int{1}, []int{4}, []int{2})
+	parents := testGroups([]int{4, 1, 5}, []int{2, 3})
+	parents[0].Title = "  Shared behavior  "
+	response := modelReply(t, map[string][]Group{"groups": leaves, "topics": parents})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Messages []struct{ Content string }
+			Max      int `json:"max_tokens"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) != 2 || body.Max < 2048 {
+			t.Error("missing tree messages or insufficient response limit")
+			return
+		}
+		if !strings.HasPrefix(body.Messages[0].Content, "TREE.") || !strings.Contains(body.Messages[1].Content, "path/4.go") {
+			t.Error("missing tree instructions or evidence")
+		}
+		fmt.Fprint(w, response)
+	}))
+	defer server.Close()
+	c := mustClient(t, server.URL, "")
+	items := batchItems(5)
+	if total, err := c.EstimateTree("en", items); err != nil || total <= 0 || calls.Load() != 0 {
+		t.Fatalf("expected a local estimate, got %d, %v", total, err)
+	}
+	got, err := c.SummarizeTree(t.Context(), "en", items)
+	parents[0].Title = strings.TrimSpace(parents[0].Title)
+	if err != nil || calls.Load() != 1 || got.Usage == nil || got.Usage.Total != 113 ||
+		!reflect.DeepEqual(got.Topics, parents) || len(got.Groups) != len(items) {
+		t.Fatalf("unexpected tree or usage: %+v, %v", got, err)
+	}
+	for i, g := range got.Groups {
+		if g.IDs[0] != i+1 || g.Title != fmt.Sprintf("Change %d", i+1) {
+			t.Fatalf("wrong leaf order at %d: %+v", i, g)
+		}
+	}
 }
 
 func TestBlockAndMergeRequests(t *testing.T) {
@@ -104,6 +153,10 @@ func TestBatchCoverage(t *testing.T) {
 			if _, err := merge.decodeResponse([]byte(groupReply(t, merged...)), n); err != nil {
 				t.Fatalf("%d merge IDs: %v", n, err)
 			}
+			reply := modelReply(t, map[string][]Group{"groups": testGroups(leaves...), "topics": testGroups(merged...)})
+			if _, err := tree.decodeResponse([]byte(reply), n); err != nil {
+				t.Fatalf("%d tree IDs: %v", n, err)
+			}
 		}
 	}
 	for _, tc := range []struct {
@@ -125,6 +178,29 @@ func TestBatchCoverage(t *testing.T) {
 	}
 }
 
+func TestTreeRejectsIncompletePartitions(t *testing.T) {
+	leaves := testGroups([]int{1}, []int{2}, []int{3}, []int{4}, []int{5}, []int{6})
+	topics := testGroups([]int{1, 2, 3}, []int{4, 5, 6})
+	for _, bad := range []map[string][]Group{
+		{"groups": leaves},
+		{"topics": topics},
+		{"groups": leaves[:5], "topics": topics},
+		{"groups": leaves, "topics": testGroups([]int{1}, []int{2, 3, 4, 5, 6})},
+		{"groups": leaves, "topics": testGroups([]int{1, 2, 3}, []int{3, 4, 5})},
+		{"groups": leaves, "topics": testGroups([]int{1, 2}, []int{3, 4, 5})},
+		{"groups": leaves, "topics": {topics[0], {IDs: topics[1].IDs, Title: "x", Impact: "bad\ntext"}}},
+		{"groups": leaves, "topics": topics, "other": nil},
+	} {
+		result, err := tree.decodeResponse([]byte(modelReply(t, bad)), 6)
+		if err != errGroups || result.Groups != nil || result.Topics != nil || result.Usage == nil || result.Usage.Total != 113 {
+			t.Fatalf("invalid tree must return only usage: %+v, %v", result, err)
+		}
+	}
+	if _, err := blocks.decodeResponse([]byte(modelReply(t, map[string][]Group{"groups": leaves, "topics": nil})), 6); err != errGroups {
+		t.Fatal("unexpected field accepted in block-only response")
+	}
+}
+
 func TestBatchEstimate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("estimate or invalid input reached network") }))
 	defer server.Close()
@@ -136,6 +212,12 @@ func TestBatchEstimate(t *testing.T) {
 		}
 		if _, err := c.Estimate("zh", items, true); err != errInput {
 			t.Fatalf("estimated %d merge inputs", n)
+		}
+		if _, err := c.SummarizeTree(t.Context(), "en", items); err != errInput {
+			t.Fatalf("accepted %d tree inputs", n)
+		}
+		if _, err := c.EstimateTree("zh", items); err != errInput {
+			t.Fatalf("estimated %d tree inputs", n)
 		}
 	}
 	estimate := func(items []Item, merging bool) int {

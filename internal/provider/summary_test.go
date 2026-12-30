@@ -91,8 +91,21 @@ func TestCoverageRules(t *testing.T) {
 		for _, ids := range parts {
 			groups = append(groups, Group{Title: "a", Impact: "b", IDs: ids})
 		}
-		if overview.validGroups(groups, 5) {
+		if ValidPartition(groups, 5) {
 			t.Errorf("accepted invalid partitions %v", parts)
+		}
+	}
+}
+
+func TestCachedSummaryValidation(t *testing.T) {
+	groups := testGroups([]int{1, 3}, []int{2})
+	if !ValidPartition(groups, 3) || ValidPartition(nil, 0) || ValidPartition(groups, MaxItems+1) {
+		t.Fatal("incorrect cached partition bounds")
+	}
+	for _, text := range []string{"", " ", " a", "a\nline", "\xff", "a\u202e"} {
+		groups[0].Title = text
+		if ValidText("t", text) || ValidPartition(groups, 3) || groups[0].Title != text {
+			t.Fatalf("unexpected validation or mutation of %q", text)
 		}
 	}
 }

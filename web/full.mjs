@@ -107,8 +107,9 @@ export class FullReview {
     const titles = {
       scan: tr(`本地扫描 · ${p?.scanned || 0} / ${this.info.files} 个文件`,
         `Scanning locally · ${p?.scanned || 0} / ${this.info.files} files`),
-      ready: p?.estimate ? tr('用量预估', 'Estimated usage') : tr('全部可复用', 'Ready from cache'),
-      run: tr('正在逐块总结', 'Summarizing blocks'),
+      ready: p?.strategy === 'tree' ? tr('一次生成主题树', 'Single-request tree') :
+        p?.estimate ? tr('分批总结', 'Batched review') : tr('全部可复用', 'Ready from cache'),
+      run: p?.strategy === 'tree' ? tr('正在生成主题树', 'Building the topic tree') : tr('正在逐块总结', 'Summarizing blocks'),
       merge: tr('正在合并主题', 'Combining topics'),
       budget: tr('下一批将超出预算，已暂停', 'Paused before exceeding your budget'),
       paused: tr('已停止，可从上次进度继续', 'Stopped · progress saved'),
@@ -121,7 +122,7 @@ export class FullReview {
     $('full-estimate').textContent = this.planned ? [
       tr(`预计约 ${fmt(p.estimate)} tokens`, `About ${fmt(p.estimate)} tokens`),
       p.spent && tr(`已用约 ${fmt(p.spent)}`, `~${fmt(p.spent)} used`),
-      p.nextCost && tr(`下一批约 ${fmt(p.nextCost)}`, `~${fmt(p.nextCost)} next`),
+      p.nextCost && p.strategy !== 'tree' && tr(`下一批约 ${fmt(p.nextCost)}`, `~${fmt(p.nextCost)} next`),
     ].filter(Boolean).join(' · ') : '';
     $('full-note').textContent = this.error || (p?.estimate === 0 ?
       tr('本次可直接打开，不再请求模型。', 'No model calls are needed.') :

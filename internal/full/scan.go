@@ -1,5 +1,5 @@
-// Package full prepares a complete review locally, then sends at most one
-// bounded model request for each explicit step from the browser.
+// Package full prepares a complete review locally, then sends a bounded
+// group of model requests for each explicit step from the browser.
 package full
 
 import (
@@ -27,9 +27,10 @@ var ErrLimit = errors.New("too many changes for full review")
 // Pack the redacted evidence in memory. Never create a spool file containing
 // source code. A completed request releases its batch immediately.
 type packet struct {
-	data  []byte
-	nodes []*Node
-	cost  int
+	data   []byte
+	nodes  []*Node
+	cost   int
+	failed bool
 }
 
 func (p packet) unpack() ([]provider.Item, error) {
@@ -57,7 +58,13 @@ func (s *scan) flush(j *Job) error {
 	if len(s.items) == 0 {
 		return nil
 	}
-	cost, err := j.client.Estimate(j.lang, s.items, false)
+	var cost int
+	var err error
+	if j.treeRequest() {
+		cost, err = j.client.EstimateTree(j.lang, s.items)
+	} else {
+		cost, err = j.client.Estimate(j.lang, s.items, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -146,6 +153,12 @@ func (j *Job) Plan(ctx context.Context, repo *review.Repo, mode string, files []
 			return j.progress("scan"), nil
 		}
 	}
+	// Only a fresh tree that fits in one packet can share a request.
+	// Incremental jobs never resend cached leaves to fill out a tree.
+	j.Strategy = "batch"
+	if len(j.queue) == 0 && len(j.items) > 0 && j.reused == 0 {
+		j.Strategy = "tree"
+	}
 	if err := j.flush(j); err != nil {
 		return Progress{}, err
 	}
@@ -154,7 +167,12 @@ func (j *Job) Plan(ctx context.Context, repo *review.Repo, mode string, files []
 	if err := j.prepare(); err != nil {
 		return Progress{}, err
 	}
-	j.Estimate = j.estimate + j.mergeEstimate()
+	j.Estimate = j.estimate
+	if j.Phase == "done" {
+		j.Strategy = "cached"
+	} else if j.Strategy == "batch" {
+		j.Estimate += j.mergeEstimate()
+	}
 	j.ready = true
 	return j.progress("ready"), nil
 }

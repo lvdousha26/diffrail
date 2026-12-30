@@ -38,9 +38,7 @@ function scenario(name, method, check) {
     await click('#ai-toggle');
     await click('#ai-' + method);
     await click('#ai-current');
-    await page.locator('#ai-base').fill(mock.endpoint);
-    await page.locator('#ai-model').fill('local-mock');
-    await page.locator('#ai-key').fill(mock.key);
+    await mock.configure();
     await check({ page, mock, click, auto, budget, changes, topic, optIn, change, debounce });
   }));
 }

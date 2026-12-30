@@ -22,7 +22,7 @@ func TestReadingPromptsAndEstimates(t *testing.T) {
 		t.Run(tc.kind+"/"+tc.lang, func(t *testing.T) {
 			c := mustClient(t, "http://127.0.0.1", "")
 			c.SetSource(tc.kind)
-			for _, op := range []operation{overview, blocks, merge} {
+			for _, op := range []operation{overview, blocks, merge, tree} {
 				data, err := c.requestBody(op, tc.lang, items)
 				if err != nil {
 					t.Fatal(err)
@@ -54,10 +54,22 @@ func TestReadingPromptsAndEstimates(t *testing.T) {
 					if !strings.HasPrefix(system, "MERGE") || !strings.Contains(system, "3–4") || !strings.Contains(system, "1–4") {
 						t.Error("unexpected merge bounds")
 					}
+				case tree:
+					if !strings.HasPrefix(system, "TREE.") || !strings.Contains(system, "3–4") || !strings.Contains(system, "9") ||
+						!strings.Contains(system, `"topics"`) || !strings.Contains(system, `"groups"`) {
+						t.Error("unexpected tree instructions")
+					}
 				}
 				_, groups, _ := op.bounds(len(items))
+				var got int
+				if op == tree {
+					groups += 4
+					got, err = c.EstimateTree(tc.lang, items)
+				} else {
+					got, err = c.Estimate(tc.lang, items, op == merge)
+				}
 				want := 20 + textTokens(system) + textTokens(user) + groups*tc.reserve
-				if got, err := c.Estimate(tc.lang, items, op == merge); err != nil || got != want {
+				if err != nil || got != want {
 					t.Errorf("operation %d estimated %d, want %d for actual messages, err %v", op, got, want, err)
 				}
 			}
@@ -66,7 +78,7 @@ func TestReadingPromptsAndEstimates(t *testing.T) {
 }
 
 func TestDiffSources(t *testing.T) {
-	for _, op := range []operation{overview, blocks, merge} {
+	for _, op := range []operation{overview, blocks, merge, tree} {
 		c := mustClient(t, "http://127.0.0.1", "")
 		items := batchItems(5)
 		want, err := c.requestBody(op, "en", items)

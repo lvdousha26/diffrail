@@ -123,6 +123,32 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
+func TestTreeRejectsEchoedKey(t *testing.T) {
+	for _, level := range []string{"groups", "topics"} {
+		for _, key := range []string{rand.Text(), rand.Text()[:4], rand.Text()[:6]} {
+			answer := map[string][]Group{
+				"groups": testGroups([]int{1}, []int{2}, []int{3}, []int{4}, []int{5}),
+				"topics": testGroups([]int{1, 2}, []int{3, 4, 5}),
+			}
+			if len(key) == 4 {
+				answer[level][1].Title = key
+			} else {
+				answer[level][1].Impact = "Bearer " + key
+			}
+			response := modelReply(t, answer)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, response)
+			}))
+			c := mustClient(t, server.URL, key)
+			got, err := c.SummarizeTree(t.Context(), "en", batchItems(5))
+			server.Close()
+			if err != errResponse || got.Groups != nil || got.Topics != nil || got.Usage == nil || got.Usage.Total != 113 {
+				t.Fatalf("expected only usage from response with key in %s", level)
+			}
+		}
+	}
+}
+
 func TestVendorPayloads(t *testing.T) {
 	for _, host := range []string{"api.openai.com", "api.deepseek.com", "other.example"} {
 		c := mustClient(t, "https://"+host+"/v1", rand.Text())

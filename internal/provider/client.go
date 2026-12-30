@@ -47,12 +47,14 @@ type Usage struct {
 
 type Result struct {
 	Groups []Group `json:"groups"`
+	Topics []Group `json:"topics,omitempty"`
 	Usage  *Usage  `json:"usage"`
 }
 
 type Client struct {
 	endpoint   *url.URL
 	model, key string
+	local      bool
 	source     string
 	http       *http.Client
 }
@@ -93,7 +95,7 @@ func New(baseURL, model, key string) (*Client, error) {
 		return nil, errors.New("invalid API key")
 	}
 	return &Client{
-		endpoint: u, model: model, key: key,
+		endpoint: u, model: model, key: key, local: local,
 		http: &http.Client{
 			Timeout:       35 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -175,7 +177,7 @@ type messages struct {
 }
 
 func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
-	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems || op == merge && len(items) <= 4 {
+	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems || (op == merge || op == tree) && len(items) <= 4 {
 		return messages{}, errInput
 	}
 	var seen [MaxItems + 1]bool
@@ -207,15 +209,27 @@ func (c *Client) prepare(op operation, lang string, items []Item) (messages, err
 // short JSON entry per possible output group. This is a heuristic, not a
 // billing cap. Tokenizers, hidden reasoning and actual output lengths vary.
 func (c *Client) Estimate(lang string, items []Item, merging bool) (int, error) {
-	op := blocks
 	if merging {
-		op = merge
+		return c.estimate(merge, lang, items)
 	}
+	return c.estimate(blocks, lang, items)
+}
+
+// EstimateTree reserves both the leaf summaries and their parent topics.
+func (c *Client) EstimateTree(lang string, items []Item) (int, error) {
+	return c.estimate(tree, lang, items)
+}
+
+func (c *Client) estimate(op operation, lang string, items []Item) (int, error) {
 	prompt, err := c.prepare(op, lang, items)
 	if err != nil {
 		return 0, err
 	}
 	_, groups, _ := op.bounds(len(items))
+	if op == tree {
+		_, parents, _ := merge.bounds(len(items))
+		groups += parents
+	}
 	perGroup := 70
 	if lang == "zh" {
 		perGroup = 90
@@ -252,14 +266,19 @@ func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, e
 		"response_format": map[string]string{"type": "json_object"},
 	}
 	// Keep vendor-specific parameters off other compatible endpoints.
+	limit := 1536
+	if op == tree {
+		// One response can hold up to 12 leaves and four topics.
+		limit = 2560
+	}
 	switch strings.ToLower(c.endpoint.Hostname()) {
 	case "api.openai.com":
-		body["max_completion_tokens"] = 2048
+		body["max_completion_tokens"] = max(2048, limit)
 	case "api.deepseek.com":
 		body["thinking"] = map[string]string{"type": "disabled"}
 		fallthrough
 	default:
-		body["max_tokens"] = 1536
+		body["max_tokens"] = limit
 	}
 	return json.Marshal(body)
 }
@@ -272,6 +291,12 @@ func (c *Client) Summarize(ctx context.Context, lang string, items []Item) (Resu
 // SummarizeBlocks returns one short summary per block, sorted by item ID.
 func (c *Client) SummarizeBlocks(ctx context.Context, lang string, items []Item) (Result, error) {
 	return c.send(ctx, blocks, lang, items)
+}
+
+// SummarizeTree returns 5–12 block summaries sorted by ID and 2–4 topics
+// referencing those same block IDs, all from one request.
+func (c *Client) SummarizeTree(ctx context.Context, lang string, items []Item) (Result, error) {
+	return c.send(ctx, tree, lang, items)
 }
 
 // Merge combines 5–12 summaries into 2–4 topics of at most four children.
@@ -320,7 +345,30 @@ func (c *Client) send(ctx context.Context, op operation, lang string, items []It
 	if len(data) > maxResponseBytes {
 		return Result{}, errors.New("AI response too large")
 	}
-	return op.decodeResponse(data, len(items))
+	result, err := op.decodeResponse(data, len(items))
+	// A provider may echo its Authorization header. Reject the entire result
+	// before any text can reach a cache, while retaining billable usage.
+	if err == nil && c.key != "" && (c.echoedKey(result.Groups) || c.echoedKey(result.Topics)) {
+		return Result{Usage: result.Usage}, errResponse
+	}
+	return result, err
+}
+
+func (c *Client) echoedKey(groups []Group) bool {
+	for _, g := range groups {
+		// Short placeholder keys used on loopback could match common words.
+		for _, text := range []string{g.Title, g.Impact} {
+			if !strings.Contains(text, c.key) {
+				continue
+			}
+			if !c.local || len(c.key) >= 8 || text == c.key ||
+				strings.Contains(text, "Bearer "+c.key) || strings.Contains(text, "="+c.key) ||
+				strings.Contains(text, ": "+c.key) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func requestError(ctx context.Context, err error) error {

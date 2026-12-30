@@ -70,19 +70,27 @@ Click the list icon (**Review by topic**) and enter an OpenAI-compatible Chat Co
 
 Choose **Current file** or **All changes**. The latter includes files hidden by filters. Expect two to four topics, or one for a single block. Each title names the change and the next sentence explains its effect.
 
-Hover over a changed line to highlight the corresponding topic. Pause over a topic to bring its code into view, preferring the current file. Click a title to drill down up to four levels. The breadcrumb takes you back to any ancestor. Hovering, going back and opening **Source** use local data only.
+Hover over a changed line to highlight its topic. Pause over a topic to bring its code into view. In the topic panel, turn the wheel one notch to move to the next or previous available topic. Click a title to drill down up to four levels. The breadcrumb takes you back to any ancestor.
+
+**Follow a topic across files.** Click a filename on the card to jump to its lines in the code pane. The active file is highlighted. Click `+N` to reveal more than three files, with pagination after nine. **Source** shows the original lines together. On narrow screens, a filename opens its source directly. Moving between files, going back and checking the source use local data only.
 
 | Mode | When requests run |
 | --- | --- |
 | Quick sample · On demand (default) | **Generate summary** makes an initial request. Opening a new branch may make another. Each request uses up to 12 candidates and may miss changes |
 | Quick sample · Prefetch one level | Prepare expandable children sequentially, up to four extra requests. Deeper prefetching waits until you open a child |
-| Every block | **Estimate usage** scans locally. Set an optional budget and click **Summarize every block**. Batches return one short summary per block. Only those summaries go into subsequent merges. Page through the remaining blocks at level four |
+| Every block | **Estimate usage** scans locally. Set an optional budget and click **Summarize every block**. Once the tree is ready, you can open any topic without another model request. Page through the remaining blocks at level four |
 
-**Coverage and cost**. Every block follows Git hunks, splitting large hunks about every 8 KiB. Before each batch, Diffrail checks reported usage plus the estimate for the next request against the budget. It estimates missing usage too. Actual charges can vary. The footer shows usage for this tab. **Stop** lets you resume in the same session. In-flight requests may still be billed. Coverage counts validated or reused blocks. Always verify model interpretations against the source. A run supports up to 32,768 blocks and 32 MiB of compressed pending input. Choose a narrower scope if you reach either limit.
+**How Every block builds a tree.** A first review of up to 12 blocks and 24 KiB of labels and excerpts takes one request. Up to four blocks appear directly. For 5–12 blocks, the response includes a summary for every block plus two to four parent topics. Larger inputs run in up to three concurrent batches at a time. Subsequent merges use only the short summaries. Updates reuse unchanged blocks before batching the rest.
+
+**Coverage and cost.** Large Git hunks split about every 8 KiB. Diffrail reserves estimated tokens for each concurrent request and reduces concurrency or pauses if the budget runs low. Unreported usage counts at the estimated rate. Actual charges may differ. The footer shows usage for this tab. **Stop** lets you resume in the same session. In-flight requests may still be billed. Retrying keeps successful batches. Coverage counts only validated or reused blocks. Verify model interpretations against the source. A run supports up to 32,768 blocks and 32 MiB of compressed pending input.
 
 **Updating a review**. Editing pauses review. After a save or external write, topics tied to changed files are marked out of date. Other branches remain available. Click **Update changes** to refresh. Every block reuses unchanged blocks and intact subtrees. Quick sample reuses groups for identical model inputs. Optional **Auto-update** sends fresh changes after about three quiet seconds with the panel visible. It can incur additional charges. Closing the panel disables it. The comparison follows HEAD. When a branch advances, a notice lists previously changed paths affected by the net commit diff. A history lookup timeout skips the notice.
 
-**Privacy**. Generating a review can send filenames, text or diff excerpts, headings and counts to your chosen provider. Every block sends all eligible material, potentially a whole paper or project. Diffrail skips known binary and common credential files and masks some credential formats. Filters can miss secrets. Check the content and use a trusted service. The key and cache live in session memory. The key goes only to your provider. Clearing the key, reloading the page, quitting or 30 idle minutes ends the session. Changing the interface language reloads the page and changes the language of new summaries.
+**Reuse topics across sessions.** By default, summaries stay in memory. Opt in during setup to save quick groups, completed trees and content fingerprints in `diffrail-topics` under your user cache directory (`%LOCALAPPDATA%\diffrail-topics` on Windows). Next time, enter the same endpoint and model, select the same scope and opt in again. Diffrail checks the source, comparison, language and content before linking summaries to current lines. Imports match the same static snapshot. Older entries are evicted above roughly 128 MiB or 2,048 entries.
+
+**Privacy.** The API key stays in session memory and goes only to your provider. The disk cache excludes keys and raw inputs. Summaries are plain text and can contain sensitive details. **Clear key & source cache** removes persisted topics for this source. **Clear disk cache** removes all Diffrail topics saved under your user account. Reloading, changing language, quitting or 30 idle minutes ends the session and leaves saved topics on disk.
+
+Generating a review can send filenames, text or diff excerpts, headings and counts to your chosen provider. Every block may send a whole paper or project. Diffrail skips known binary and common credential files and masks some credential formats. Filters can miss secrets. Check the content and use a trusted service.
 
 ## Review a change
 
@@ -123,6 +131,7 @@ Use `dist/diffrail.exe` as the output name on Windows. Frontend tests require No
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
+node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs
 ```
 
 [MIT license](LICENSE)

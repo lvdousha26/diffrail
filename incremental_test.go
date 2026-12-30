@@ -31,7 +31,7 @@ func checkIncrementalBranches(t *testing.T, full bool) {
 	}
 	write("z.txt", "last")
 	if full {
-		write("zz.txt", "fifth") // Five blocks force a merge into two branches.
+		write("zz.txt", "fifth") // Five blocks require both leaves and parent topics.
 	}
 	runGit(t, repo.Dir, "add", "-A")
 
@@ -44,23 +44,25 @@ func checkIncrementalBranches(t *testing.T, full bool) {
 			t.Error("invalid model request")
 			return
 		}
+		system, data := req.Messages[0].Content, req.Messages[1].Content
 		n := len(input.Items)
-		if (full && strings.Contains(req.Messages[0].Content, "BLOCKS")) || (!full && n == 2) {
-			groups := make([]string, n)
-			for i, item := range input.Items {
-				groups[i] = fmt.Sprintf(`{"title":"File %d","impact":"Adds a line","ids":[%d]}`, item.ID, item.ID)
-			}
-			writeGroups(w, strings.Join(groups, ","))
-			return
+		leaves := make([]string, n)
+		for i, item := range input.Items {
+			leaves[i] = fmt.Sprintf(`{"title":"File %d","impact":"Adds a line","ids":[%d]}`, item.ID, item.ID)
 		}
-		second := "3,4"
-		if full && n == 5 && strings.Contains(req.Messages[0].Content, "MERGE") {
-			second += ",5"
-		} else if full || n != 4 {
+		topics := `{"title":"Stable","impact":"Adds two files","ids":[1,2]},{"title":"Changing","impact":"Edits a file","ids":[3,4%s]}`
+		switch {
+		case full && n == 5 && strings.HasPrefix(system, "TREE."):
+			content := `{"groups":[` + strings.Join(leaves, ",") + `],"topics":[` + fmt.Sprintf(topics, ",5") + `]}`
+			fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}],"usage":{"total_tokens":123}}`, content)
+		case full && n == 1 && strings.HasPrefix(system, "BLOCKS.") && strings.Contains(data, "different revision"),
+			!full && n == 2:
+			writeGroups(w, strings.Join(leaves, ","))
+		case !full && n == 4:
+			writeGroups(w, fmt.Sprintf(topics, ""))
+		default:
 			t.Errorf("unexpected request for %d items", n)
-			return
 		}
-		writeGroups(w, `{"title":"Stable","impact":"Adds two files","ids":[1,2]},{"title":"Changing","impact":"Edits a file","ids":[`+second+`]}`)
 	})
 	c.start["full"] = full
 	id := c.call(t, "start", c.start, 200).Session
@@ -86,19 +88,22 @@ func checkIncrementalBranches(t *testing.T, full bool) {
 	}
 
 	var root []topic
+	wantCalls := int32(2)
 	if full {
-		p := c.plan(t, id)
-		for i := 0; i < 10 && p.Phase != "done"; i++ {
-			p = c.step(t, id, p.Cursor, 0)
+		wantCalls = 1
+		plan := c.plan(t, id)
+		if plan.Strategy != "tree" || plan.Total != 5 || plan.Estimate < 1 || calls.Load() != 0 {
+			t.Fatalf("expected a local one-request plan: %+v", plan)
 		}
-		if p.Phase != "done" || len(p.Groups) != 2 || p.Covered != 5 {
-			t.Fatalf("expected two merged topics: %+v", p)
+		p := c.step(t, id, plan.Cursor, plan.Estimate)
+		if p.Phase != "done" || len(p.Groups) != 2 || p.Covered != 5 || p.Calls != 1 || p.Spent != 123 {
+			t.Fatalf("expected a complete tree in one request: %+v", p)
 		}
 		root = p.Groups
 	} else {
 		root = summary("root", false, 1)
-		stable(root, false, 2)
 	}
+	stable(root, full, wantCalls)
 
 	write(testFile, "different revision")
 	runGit(t, repo.Dir, "add", "-A")
@@ -107,17 +112,29 @@ func checkIncrementalBranches(t *testing.T, full bool) {
 		return c.send(t, c.request(t, "GET", "/api/files?mode="+mode+"&force=1", ""), 200).Header().Get("ETag")
 	}
 	tag := refresh("all")
-	stable(root, true, 2)
+	stable(root, true, wantCalls)
 	q := node(root[0].ID)
 	q["file"] = 1
 	if p := c.call(t, "source", q, 200); p.Path != "b.txt" || len(p.Lines) != 1 || p.Lines[0].Text != "beta" {
 		t.Fatalf("wrong file in stable branch: %+v", p)
 	}
 	c.call(t, "source", node(root[1].ID), 409)
-	if calls.Load() != 2 {
+	if calls.Load() != wantCalls {
 		t.Fatal("reading an existing snapshot contacted the model")
 	}
 	if full {
+		// Reuse the intact two-file branch, the other two surviving leaves
+		// and their source links. Only the changed block goes to the model.
+		id = c.call(t, "start", map[string]any{"session": id, "mode": "all", "lang": "zh", "tag": tag, "full": true}, 200).Session
+		p := c.plan(t, id)
+		if p.Strategy != "batch" || p.Reused != 4 || calls.Load() != wantCalls {
+			t.Fatalf("expected four reusable leaves: %+v", p)
+		}
+		p = c.step(t, id, p.Cursor, 0)
+		if p.Phase != "done" || p.Covered != 5 || len(p.Groups) != 4 || p.Groups[0].Title != "Stable" {
+			t.Fatalf("incremental review lost the stable subtree: %+v", p)
+		}
+		stable(p.Groups, true, wantCalls+1)
 		return
 	}
 

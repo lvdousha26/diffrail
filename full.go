@@ -74,7 +74,7 @@ func (s *summarySession) blockPage(parent *summaryNode, page int) ([]topic, int,
 }
 
 func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s *summarySession, q summaryQuery) {
-	if s.job == nil {
+	if !s.fullReview {
 		summaryError(w, full.ErrNotReady)
 		return
 	}
@@ -91,9 +91,14 @@ func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s 
 	var p full.Progress
 	var err error
 	if q.Cursor == nil {
+		if s.job == nil {
+			s.initReview()
+		}
 		p, err = s.job.Plan(ctx, a.repo, s.mode, scope.Files)
-	} else {
+	} else if s.job != nil {
 		p, err = s.job.Step(ctx, *q.Cursor, q.Budget)
+	} else {
+		err = full.ErrNotReady
 	}
 	if err != nil {
 		summaryError(w, err)
@@ -106,14 +111,39 @@ func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s 
 	var groups []topic
 	if p.Phase == "done" {
 		s.mu.Lock()
+		fresh := root.groups == nil
 		if root.groups == nil {
 			root.groups = s.topics(s.job.Roots(), 1)
 		}
 		groups = root.groups
 		s.mu.Unlock()
+		if fresh && s.disk != nil && p.Calls > 0 {
+			data, err := s.memo.Snapshot(s.path)
+			if err != nil {
+				s.disk.warning.Store(true)
+			} else {
+				s.disk.save(ctx, "tree", data)
+			}
+		}
 	}
 	sendJSON(w, http.StatusOK, struct {
 		full.Progress
-		Groups []topic `json:"groups,omitempty"`
-	}{p, groups})
+		Groups       []topic `json:"groups,omitempty"`
+		CacheWarning bool    `json:"cacheWarning,omitempty"`
+	}{p, groups, s.cacheWarning()})
+}
+
+// Disk reads belong to the per-job operation lock, never the session registry.
+func (s *summarySession) initReview() {
+	if s.disk != nil && !s.memo.HasHistory(s.path) {
+		data := s.disk.load("tree", full.MaxSnapshotBytes)
+		if data != nil && s.memo.Restore(s.path, data) != nil {
+			s.disk.warning.Store(true)
+		}
+	}
+	s.job = full.New(s.client, s.lang, s.skipped, s.memo, s.path)
+}
+
+func (s *summarySession) cacheWarning() bool {
+	return s.disk != nil && s.disk.warning.Swap(false)
 }

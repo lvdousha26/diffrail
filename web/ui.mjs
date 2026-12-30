@@ -49,6 +49,9 @@ export function icon(name) {
 }
 
 const zh = {
+  'Reuse topics across sessions': '跨会话复用主题', 'Clear disk cache': '清除磁盘缓存',
+  'Saves summaries locally as plain text. They may contain sensitive details.': '开启后以明文保存摘要，可能包含敏感细节。',
+  'topic cache unavailable': '本机主题缓存不可用',
   'Review by topic': '按主题查看', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
   Before: '修改前', After: '修改后', 'Browse text': '分页阅读', 'Empty file': '空文件', Text: '原文',
   'This text exceeds 4 MiB or 100,000 lines.': '原文超过 4 MiB 或 10 万行。',

@@ -4,12 +4,14 @@ import (
 	"compress/flate"
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/lvdousha26/diffrail/internal/provider"
 )
 
 type Progress struct {
 	Phase    string         `json:"phase"`
+	Strategy string         `json:"strategy,omitempty"`
 	Cursor   int            `json:"cursor"`
 	Scanned  int            `json:"scanned"`
 	Files    int            `json:"files"`
@@ -93,12 +95,12 @@ func (j *Job) prepare() error {
 	return nil
 }
 
-func (j *Job) account(u *provider.Usage) {
+func (j *Job) account(u *provider.Usage, cost int) {
 	j.Calls++
 	j.Cursor++
 	if u == nil {
 		j.Unknown++
-		j.Spent += j.NextCost
+		j.Spent += cost
 		return
 	}
 	j.Usage.Total += u.Total
@@ -107,8 +109,92 @@ func (j *Job) account(u *provider.Usage) {
 	j.Spent += u.Total
 }
 
+// Up to four blocks already form a complete tree without parent topics.
+func (j *Job) treeRequest() bool {
+	return j.Strategy == "tree" && j.Total > 4
+}
+
+const maxParallel = 3
+
+// Reserve the estimate of each packet before launching any requests. The
+// browser can still afford one packet even if it can't pay for all three.
+func (j *Job) summarize(ctx context.Context, budget int) error {
+	type call struct {
+		items  []provider.Item
+		result provider.Result
+		err    error
+	}
+	var calls []call
+	remaining := budget - j.Spent
+	for _, p := range j.queue[:min(maxParallel, len(j.queue))] {
+		if budget > 0 && p.cost > remaining {
+			break
+		}
+		remaining -= p.cost
+		items, err := p.unpack()
+		if err != nil {
+			return err
+		}
+		calls = append(calls, call{items: items})
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	send := j.client.SummarizeBlocks
+	if j.treeRequest() {
+		send = j.client.SummarizeTree
+	}
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Go(func() {
+			c := &calls[i]
+			c.result, c.err = send(ctx, j.lang, c.items)
+		})
+	}
+	wg.Wait()
+
+	// Only this goroutine commits, in scan order. Even on cancellation or
+	// partial failure, keep every successful response and retry only gaps.
+	var retry []packet
+	for i, c := range calls {
+		p := j.queue[i]
+		j.account(c.result.Usage, p.cost)
+		if c.err != nil {
+			if ctx.Err() == nil {
+				if j.Error == "" {
+					j.Error = c.err.Error()
+				}
+				if !p.failed {
+					j.Failed += len(p.nodes)
+					p.failed = true
+				}
+			}
+			retry = append(retry, p)
+			continue
+		}
+		if p.failed {
+			j.Failed -= len(p.nodes)
+		}
+		for k, n := range p.nodes {
+			g := c.result.Groups[k]
+			n.Title, n.Impact = g.Title, g.Impact
+			j.memo.put(n.key, []provider.Group{g})
+		}
+		j.Covered += len(p.nodes)
+		if len(c.result.Topics) != 0 {
+			// TREE saw raw evidence. Only reuse its parents via the
+			// complete recipe, never under a summaries-only MERGE key.
+			j.combine(c.result.Topics, len(p.nodes))
+		}
+	}
+	clear(j.queue[:len(calls)])
+	j.queue = j.queue[len(calls)-len(retry):]
+	copy(j.queue, retry)
+	return nil
+}
+
 // A duplicate cursor can read the latest result but cannot spend again.
-// Errors retain the current batch. A retry requires an explicit new step.
+// Errors retain the failed batches. A retry requires an explicit new step.
 func (j *Job) Step(ctx context.Context, cursor, budget int) (Progress, error) {
 	if !j.ready || j.Total == 0 || cursor > j.Cursor {
 		return Progress{}, ErrNotReady
@@ -122,43 +208,32 @@ func (j *Job) Step(ctx context.Context, cursor, budget int) (Progress, error) {
 	if err := ctx.Err(); err != nil {
 		return Progress{}, err
 	}
-	var result provider.Result
-	var err error
-	var batch packet
+	j.Error = ""
 	if len(j.queue) > 0 {
-		batch = j.queue[0]
-		items, unpackErr := batch.unpack()
-		if unpackErr != nil {
-			return Progress{}, unpackErr
+		if err := j.summarize(ctx, budget); err != nil {
+			return Progress{}, err
 		}
-		result, err = j.client.SummarizeBlocks(ctx, j.lang, items)
 	} else {
-		result, err = j.client.Merge(ctx, j.lang, j.merge)
-	}
-	j.account(result.Usage)
-	j.Failed, j.Error = 0, ""
-	if err != nil {
-		if ctx.Err() != nil {
-			return Progress{}, ctx.Err()
+		result, err := j.client.Merge(ctx, j.lang, j.merge)
+		j.account(result.Usage, j.NextCost)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Progress{}, ctx.Err()
+			}
+			j.Phase, j.Error = "error", err.Error()
+			return j.Progress, nil
 		}
-		j.Phase, j.Error, j.Failed = "error", err.Error(), len(batch.nodes)
-		return j.Progress, nil
-	}
-	if len(batch.nodes) > 0 {
-		for i, n := range batch.nodes {
-			g := result.Groups[i]
-			n.Title, n.Impact = g.Title, g.Impact
-			j.memo.put(n.key, []provider.Group{g})
-		}
-		j.Covered += len(batch.nodes)
-		j.queue[0] = packet{}
-		j.queue = j.queue[1:]
-	} else {
 		j.memo.put(j.mergeKey, result.Groups)
 		j.combine(result.Groups, len(j.merge))
 		j.merge, j.mergeKey = nil, ""
 	}
 	if err := j.prepare(); err != nil {
+		return Progress{}, err
+	}
+	if j.Error != "" {
+		j.Phase = "error"
+	}
+	if err := ctx.Err(); err != nil {
 		return Progress{}, err
 	}
 	return j.Progress, nil

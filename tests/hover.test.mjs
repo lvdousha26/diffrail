@@ -1,6 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HoverLinks, targetFor } from '../web/hover.mjs';
+import { HoverLinks, targetFor, WheelSteps } from '../web/hover.mjs';
+
+test('one step per wheel notch or trackpad gesture, including lines and pages', () => {
+  const wheel = new WheelSteps();
+  let timeStamp = 0;
+  const step = (deltaY, deltaMode = 0, delay = 12) =>
+    wheel.read({ deltaMode, deltaY, timeStamp: timeStamp += delay });
+  assert.deepEqual([step(120), step(120), step(-100), step(-1, 1), step(1, 2)], [1, 1, -1, -1, 1]);
+  const swipe = [3, 11, 24, 46, 92, 67, 39, 17, 8, 3, 1];
+  assert.equal(swipe.reduce((sum, delta) => sum + step(delta), 0), 1);
+  assert.equal(step(56, 0, 200), 1);
+  assert.equal(step(-65), -1);
+});
+
+test('wheel leaves space to read a tall topic and ignores pointer movement caused by scrolling', () => {
+  const calls = [];
+  const scroll = {
+    addEventListener(_, handler) { this.wheel = handler; },
+    getBoundingClientRect: () => ({ top: 100, bottom: 600, height: 500 }),
+  };
+  let bottom = 800;
+  const rows = ['one', 'two'].map(() => ({
+    classList: { toggle() {} },
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ top: bottom - 700, bottom, height: 700 }),
+  }));
+  const links = new HoverLinks({ querySelectorAll: () => [] }, { querySelectorAll: () => rows },
+    ({ path }) => calls.push(path));
+  links.bindScroll(scroll);
+  links.render([{ path: 'a' }, { path: 'b' }]);
+  rows[0].onpointerenter({ pointerType: 'mouse' });
+  const event = {
+    target: { closest: () => null }, deltaY: 120, deltaX: 0, clientX: 123, clientY: 456,
+    preventDefault() { this.canceled = true; },
+  };
+  scroll.wheel(event);
+  assert.ok(!event.canceled);
+  bottom = 600;
+  scroll.wheel(event);
+  assert.ok(event.canceled);
+  assert.deepEqual(calls, ['b']);
+  rows[1].onpointerleave();
+  rows[0].onpointerenter({ pointerType: 'mouse' });
+  scroll.onpointermove(event);
+  assert.equal(links.hover.path, 'b');
+  scroll.onpointermove({ ...event, clientX: 165, target: { closest: () => rows[0] } });
+  assert.equal(links.hover.path, 'a');
+  scroll.onpointerleave();
+  assert.ok(!links.hover);
+});
 
 test('link topics to the active file, falling back to their representative', () => {
   const node = {
@@ -77,4 +126,45 @@ test('a redraw preserves the hovered topic, leaving the tree cancels the local p
   links.render(null);
   assert.ok(signal.aborted);
   assert.equal(rows[1].classList.linked, false);
+});
+
+test('explicit navigation finishes after the pointer leaves unless the target or tree changes', async () => {
+  const requests = [];
+  const rows = ['a.js', 'b.js'].map(path => ({ path, classList: { toggle() {} } }));
+  const groups = rows.map(({ path }) => ({ path }));
+  const patch = { querySelectorAll: selector => {
+    assert.equal(selector, '.linked', 'a late reply should not restore hover highlighting');
+    return [];
+  } };
+  const links = new HoverLinks(patch, { querySelectorAll: () => rows }, ({ path }, signal) => {
+    links.select(path);
+    return new Promise(resolve => requests.push({ resolve, signal }));
+  });
+  links.render(groups);
+  const click = i => {
+    rows[i].onclick({ target: { closest: () => ({ dataset: { path: rows[i].path } }) } });
+    rows[i].onpointerleave();
+    assert.equal(links.hover, null);
+    const request = requests.at(-1);
+    assert.ok(!request.signal.aborted);
+    return request;
+  };
+  const first = click(0);
+  rows[1].onpointerenter({ pointerType: 'mouse' });
+  rows[1].onpointerleave();
+  assert.ok(!first.signal.aborted, 'crossing another card without stopping must not cancel a click');
+  first.resolve();
+  await Promise.resolve();
+  assert.ok(!first.signal.aborted);
+
+  const replaced = click(0);
+  const stale = click(1);
+  assert.ok(replaced.signal.aborted);
+  groups[1].outdated = true;
+  links.render(groups);
+  assert.ok(stale.signal.aborted);
+  const closed = click(0);
+  links.render(null);
+  assert.ok(closed.signal.aborted);
+  for (const request of requests) request.resolve();
 });
