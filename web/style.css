@@ -256,11 +256,12 @@ dialog::backdrop { background: #15192f47 }
   #top>.divider { margin: 0 5px }
   #top { padding: 0 10px }
 }
+.float-rail #rail { position: absolute; left: 0; top: 0; height: 100%; width: min(355px,92vw); z-index: 4 }
+.float-rail #shade { position: absolute; inset: 0; background: #1013294a; z-index: 3 }
+.float-rail #close-rail { display: inline-flex }
+.float-rail #resizer { display: none }
 @media (max-width: 820px) {
-  #rail { position: absolute; left: 0; top: 0; height: 100%; width: min(355px,92vw); z-index: 4 }
-  #shade { position: absolute; inset: 0; background: #1013294a; z-index: 3 }
-  #close-rail { display: inline-flex }
-  #resizer, #keys, #read-only { display: none }
+  #keys, #read-only { display: none }
   .repo { max-width: 23vw }
   .brand { margin: 0 }
   .branch { margin-left: 4px }

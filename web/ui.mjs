@@ -7,6 +7,8 @@ export function element(tag, cls, text) {
 }
 
 const paths = {
+  outline: 'M4 5h3v3H4zM4 12h3v3H4zM11 6.5h9m-9 7h9M11 19h6',
+  left: 'm15 6-6 6 6 6', first: 'M5 5v14m13-14-7 7 7 7', last: 'M19 5v14M6 5l7 7-7 7',
   repo: 'M4 18V5a3 3 0 0 1 3-3h13v20H7a3 3 0 0 1 0-6h13M8 6v6m0 7h8',
   branch: 'M6 3v12m0 0c0-6 12 0 12-9M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
   refresh: 'M20 10A8.3 8.3 0 0 0 6 6L3 9m0-6v6h6m-5 5a8.3 8.3 0 0 0 14 4l3-3m0 6v-6h-6',
@@ -46,6 +48,27 @@ export function icon(name) {
 }
 
 const zh = {
+  'AI summary': 'AI 摘要', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
+  Scope: '总结范围', 'Current file': '当前文件', 'API base URL': '接口地址', Model: '模型',
+  'The key stays in memory and expires after 30 minutes of inactivity.': '密钥仅保留在内存中，闲置 30 分钟后失效。',
+  'Generating sends filenames and change excerpts to this provider. Check for secrets first.': '生成时将把文件名和改动片段发到上方接口。请先检查是否包含敏感信息。',
+  'Generate summary': '生成摘要', 'Clear key': '清除密钥', Stop: '停止',
+  'invalid AI settings': '请检查 AI 设置。', 'invalid AI endpoint': '请填写 HTTPS 接口地址。本机服务也可用 HTTP。',
+  'invalid AI model': '请填写有效的模型名称。', 'API key required for remote endpoints': '远程接口需要 API Key。',
+  'invalid API key': '请检查 API Key，密钥不能包含空格。', 'invalid summary input': '无法生成有效的摘要输入。',
+  'invalid AI response': '模型返回了不完整的内容，请检查模型和接口是否支持 JSON 输出。',
+  'invalid summary groups': '模型返回的分组不完整或重复，请重试。', 'AI provider redirect blocked': '已阻止接口重定向，请直接填写最终地址。',
+  'AI provider rejected the API key': '接口拒绝了密钥，请检查 API Key。', 'AI provider rate limit reached': '已触发服务限流，请稍后再试。',
+  'AI provider rejected the request': '接口拒绝了请求，请检查模型名及 JSON 输出支持。',
+  'AI response too large': '模型返回的内容过长。', 'AI request timed out': '模型请求超时。', 'AI provider unreachable': '无法连接模型接口。',
+  'AI session expired': '会话已失效，请重新填写密钥。', 'too many AI sessions': 'AI 会话已满，请先在其他标签页清除密钥。',
+  'no eligible changes': '没有可总结的文本改动。二进制、常见密钥文件和不支持的格式会跳过。',
+  'unable to read changes': '无法读取这些改动，请刷新后重试。', 'summary interrupted': '读取已中断。',
+  'summary in progress': '正在生成该摘要，请稍后再试。', 'summary limit reached': '此会话已达摘要上限，请缩小范围后重新生成。',
+  'context deadline exceeded': '请求超时。', 'context canceled': '请求已取消。',
+  'Browse changed lines': '分页查看改动', 'Summarize file': '总结当前文件', 'Source': '原文',
+  'Previous file': '上一个文件', 'Next file': '下一个文件', 'First page': '首页', 'Last page': '末页',
+  'Previous page': '上一页', 'Next page': '下一页', 'Changed lines': '改动原文',
   'Read only': '只读', 'Auto-refresh': '自动刷新', Live: '实时', Paused: '已暂停', Refresh: '刷新',
   Unified: '统一', Split: '并排', Shortcuts: '快捷键', Settings: '设置', Theme: '外观',
   System: '跟随系统', Light: '浅色', Dark: '深色', Language: '语言', 'Context lines': '上下文行数',

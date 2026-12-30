@@ -7,7 +7,7 @@ const statuses = {
 };
 const statusLabel = file => t(statuses[file.status] ?? file.status);
 
-function stats(add, del) {
+export function stats(add, del) {
   const group = element('span', 'stats');
   if (add) group.append(element('span', 'plus', '+' + add));
   if (del) group.append(element('span', 'minus', '−' + del));
@@ -18,9 +18,14 @@ function directory(path) {
   return path.substring(0, path.lastIndexOf('/'));
 }
 
+const narrow = matchMedia('(max-width: 1230px)');
+function overlay() {
+  return compact.matches || (narrow.matches && !$('summary').hidden);
+}
+
 function railVisible(visible) {
   document.body.classList.toggle('hide-rail', !visible);
-  $('shade').hidden = !(compact.matches && visible);
+  $('shade').hidden = !(overlay() && visible);
   $('toggle-rail').setAttribute('aria-expanded', visible);
 }
 
@@ -42,7 +47,7 @@ export class Rail {
         $('filter').value = '';
         this.draw();
         $('filter').blur();
-        if (compact.matches) railVisible(false);
+        if (overlay()) railVisible(false);
       } else if (e.key === 'Enter' && this.shown.length) {
         this.select(this.shown[0]);
         $('filter').blur();
@@ -55,8 +60,8 @@ export class Rail {
     };
     $('toggle-rail').onclick = () => railVisible(document.body.classList.contains('hide-rail'));
     $('shade').onclick = $('close-rail').onclick = () => railVisible(false);
-    compact.onchange = () => railVisible(!compact.matches);
-    railVisible(!compact.matches);
+    compact.onchange = narrow.onchange = () => this.fit();
+    this.fit();
 
     const resizer = $('resizer');
     const resize = size => {
@@ -74,6 +79,16 @@ export class Rail {
       remember('width', $('rail').offsetWidth);
     };
     resizer.ondblclick = () => resize(294);
+  }
+
+  fit() {
+    const next = overlay();
+    if (next !== this.overlay) {
+      this.overlay = next;
+      document.body.classList.toggle('float-rail', next);
+      railVisible(!next);
+    }
+    if (next) railVisible(false);
   }
 
   update(snapshot, mode) {
@@ -188,8 +203,13 @@ export class Rail {
     if (scroll) active?.scrollIntoView({ block: 'nearest' });
   }
 
+  related(paths = []) {
+    for (const el of files.querySelectorAll('.related')) el.classList.remove('related');
+    for (const path of paths) this.buttons.get(path)?.classList.add('related');
+  }
+
   select(file) {
-    if (compact.matches) railVisible(false);
+    if (overlay()) railVisible(false);
     this.onSelect(file);
   }
 

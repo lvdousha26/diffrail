@@ -11,22 +11,31 @@ import (
 	"strings"
 )
 
-func readWorkFile(root *os.Root, path string, info os.FileInfo) ([]byte, error) {
+func openWorkFile(root *os.Root, path string, info os.FileInfo) (*os.File, error) {
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	if info.Size() > maxPatch {
-		return nil, ErrTooLarge
+		return nil, ErrNotText
 	}
 	f, err := root.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	current, err := f.Stat()
 	if err != nil || !os.SameFile(info, current) {
-		return nil, errors.New("file replaced while opening")
+		f.Close()
+		return nil, ErrStale
 	}
+	return f, nil
+}
+
+func readWorkFile(root *os.Root, path string, info os.FileInfo) ([]byte, error) {
+	if info.Size() > maxPatch {
+		return nil, ErrTooLarge
+	}
+	f, err := openWorkFile(root, path, info)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	// Allow one extra byte to catch a file growing while it is read.
 	data := make([]byte, info.Size()+1)
 	n, err := io.ReadFull(f, data)
@@ -69,6 +78,18 @@ func patchName(name string) string {
 	return b.String()
 }
 
+// Root confines external links, but still permits an alias to .git
+// inside the tree. Reject any parent replaced by a link since Scan.
+func checkParents(root *os.Root, name string) error {
+	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+		parent, err := root.Lstat(dir)
+		if err != nil || parent.Mode().Type() != os.ModeDir {
+			return errors.New("invalid parent directory")
+		}
+	}
+	return nil
+}
+
 // An untracked patch contains only additions. Build it from a confined file
 // handle instead of passing a second, potentially changed path to --no-index.
 func (r *Repo) newFilePatch(ctx context.Context, name string) (string, error) {
@@ -84,13 +105,8 @@ func (r *Repo) newFilePatch(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Root confines external links, but still permits an alias to .git
-	// inside the tree. Reject any parent replaced by a link since Scan.
-	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-		parent, err := root.Lstat(dir)
-		if err != nil || parent.Mode().Type() != os.ModeDir {
-			return "", errors.New("invalid parent directory")
-		}
+	if err := checkParents(root, name); err != nil {
+		return "", err
 	}
 	data, err := readWorkFile(root, name, info)
 	if err != nil {

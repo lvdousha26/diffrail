@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	maxPatch = 4 << 20
-	maxList  = 32 << 20
+	maxPatch   = 4 << 20
+	maxList    = 32 << 20
+	gitTimeout = 30 * time.Second
 )
 
 var ErrTooLarge = errors.New("Git output exceeds the size limit")
@@ -45,6 +46,31 @@ type File struct {
 	base     string
 	header   string
 	worktree os.FileInfo
+	scanMode string
+	hasStats bool
+}
+
+// HasStats reports whether Scan obtained line counts. An empty untracked
+// file has known zero counts, while a large untracked file is not read.
+func (f File) HasStats() bool { return f.hasStats }
+
+// CanSummarize excludes known binary files, symlinks and gitlinks. For
+// large files, WalkChanges still checks the encoding as it reads.
+func (f File) CanSummarize() bool {
+	if f.Binary || f.scanMode == "staged" && f.Status == "U" {
+		return false
+	}
+	if f.scanMode != "staged" && f.Status != "D" &&
+		(f.worktree == nil || !f.worktree.Mode().IsRegular()) {
+		return false
+	}
+	for field := range strings.FieldsSeq(f.header) {
+		switch field {
+		case ":120000", "120000", ":160000", "160000":
+			return false
+		}
+	}
+	return true
 }
 
 // Current checks for edits made between listing a file and reading it. Git's
@@ -111,9 +137,7 @@ func gitEnv() []string {
 	return append(clean, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C")
 }
 
-func (r *Repo) git(ctx context.Context, limit int, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+func (r *Repo) gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 	flags := []string{
 		"--no-pager", "--no-optional-locks", "--literal-pathspecs",
 		"-c", "diff.autoRefreshIndex=false", "-c", "core.fsmonitor=false",
@@ -123,6 +147,13 @@ func (r *Repo) git(ctx context.Context, limit int, args ...string) (string, erro
 	cmd.Dir = r.Dir
 	cmd.WaitDelay = time.Second
 	cmd.Env = gitEnv()
+	return cmd
+}
+
+func (r *Repo) git(ctx context.Context, limit int, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	cmd := r.gitCommand(ctx, args...)
 	out, diagnostic := &output{limit: limit, stop: cancel}, &output{limit: 16 << 10}
 	cmd.Stdout, cmd.Stderr = out, diagnostic
 	err := cmd.Run()
@@ -168,25 +199,40 @@ func diffArgs(mode, base string) []string {
 	}
 }
 
+func validatePatch(mode string, file File) error {
+	if !validMode(mode) {
+		return errors.New("invalid diff mode")
+	}
+	if !validPath(file.Path) || file.OldPath != "" && !validPath(file.OldPath) {
+		return errors.New("invalid diff path")
+	}
+	if file.Status == "?" && mode == "staged" {
+		return errors.New("untracked files have no staged diff")
+	}
+	return nil
+}
+
 // Patch uses exactly the paths of one Scan result. Both sides of a rename
 // are needed for Git to emit a single rename instead of just an addition.
 func (r *Repo) Patch(ctx context.Context, mode string, file File, contextLines int) (string, error) {
-	if !validMode(mode) {
-		return "", errors.New("invalid diff mode")
-	}
-	if !validPath(file.Path) || file.OldPath != "" && !validPath(file.OldPath) {
-		return "", errors.New("invalid diff path")
+	if err := validatePatch(mode, file); err != nil {
+		return "", err
 	}
 	if contextLines < 0 || contextLines > 1_000_000 {
 		return "", errors.New("invalid context line count")
 	}
-	contextArg := fmt.Sprintf("--unified=%d", contextLines)
 	if file.Status == "?" {
-		if mode == "staged" {
-			return "", errors.New("untracked files have no staged diff")
-		}
 		return r.newFilePatch(ctx, file.Path)
 	}
+	output, err := r.git(ctx, maxPatch, patchArgs(mode, file, contextLines)...)
+	if err != nil {
+		return "", err
+	}
+	return singlePatch(output, file)
+}
+
+func patchArgs(mode string, file File, contextLines int) []string {
+	contextArg := fmt.Sprintf("--unified=%d", contextLines)
 	if mode == "unstaged" && file.Status == "U" {
 		// A combined diff has three columns. Show the conflict against ours.
 		mode = "all"
@@ -206,47 +252,55 @@ func (r *Repo) Patch(ctx context.Context, mode string, file File, contextLines i
 	if file.OldPath != "" {
 		args = append(args, file.OldPath)
 	}
-	output, err := r.git(ctx, maxPatch, args...)
-	if err != nil {
-		return "", err
-	}
-	return singlePatch(output, file)
+	return args
 }
 
-// Match Git's unquoted NUL-delimited names, not the human-readable patch
-// headers. A patch body line always has a prefix, so it cannot start a new
-// "diff --git" section.
+// Match Git's unquoted NUL-delimited names. The section number is one-based.
+func patchSection(raw string, file File) (selected, total int, err error) {
+	if file.OldPath == "" {
+		header, path, ok := strings.Cut(raw, "\x00")
+		if !ok || path != file.Path || (file.Status != "U" && header != file.header) {
+			return 0, 0, ErrStale
+		}
+		return 1, 1, nil
+	}
+	// Crossing renames can match both directory prefixes. Each rename
+	// contributes a raw header, source and destination, then one patch.
+	fields := strings.Split(raw, "\x00")
+	if len(fields)%3 != 0 {
+		return 0, 0, ErrStale
+	}
+	for i := 0; i < len(fields); i += 3 {
+		if fields[i] == file.header && fields[i+1] == file.OldPath && fields[i+2] == file.Path {
+			return i/3 + 1, len(fields) / 3, nil
+		}
+	}
+	return 0, 0, ErrStale
+}
+
+// A patch body line always has a prefix, so it cannot start a new section.
 func singlePatch(output string, file File) (string, error) {
 	raw, patch, ok := strings.Cut(output, "\x00\x00")
 	if !ok {
 		return "", ErrStale
 	}
-	const boundary = "\ndiff --git "
-	if file.OldPath == "" {
-		header, path, ok := strings.Cut(raw, "\x00")
-		// A type change can have deletion and creation sections for the
-		// same name, represented by a single raw record.
-		if !ok || path != file.Path || file.Status != "T" && strings.Contains(patch, boundary) ||
-			(file.Status != "U" && header != file.header) {
-			return "", ErrStale
-		}
+	selected, total, err := patchSection(raw, file)
+	if err != nil {
+		return "", err
+	}
+	// Type changes may have two sections for a single raw record.
+	if file.Status == "T" {
 		return patch, nil
 	}
-	// Crossing renames can match both directory prefixes. Each rename
-	// contributes a raw header, source and destination, then one patch.
-	fields := strings.Split(raw, "\x00")
-	if len(fields) != 3*(1+strings.Count(patch, boundary)) {
+	const boundary = "\ndiff --git "
+	if total != 1+strings.Count(patch, boundary) {
 		return "", ErrStale
 	}
-	for len(fields) > 0 {
-		end := len(patch)
-		if n := strings.Index(patch, boundary); n >= 0 {
-			end = n + 1
-		}
-		if fields[0] == file.header && fields[1] == file.OldPath && fields[2] == file.Path {
-			return patch[:end], nil
-		}
-		fields, patch = fields[3:], patch[end:]
+	for i := 1; i < selected; i++ {
+		patch = patch[strings.Index(patch, boundary)+1:]
 	}
-	return "", ErrStale
+	if end := strings.Index(patch, boundary); end >= 0 {
+		patch = patch[:end+1]
+	}
+	return patch, nil
 }

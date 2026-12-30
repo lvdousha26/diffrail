@@ -3,15 +3,30 @@ import { list, fileRequest } from './api.mjs';
 import { Rail } from './rail.mjs';
 import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
+import { Summary } from './summary.mjs';
 
 setupUI();
-const viewer = new Viewer();
-const rail = new Rail(file => select(file));
+const viewer = new Viewer(() => summary.source(), () => {
+  summary.open(true);
+  summary.choose(true);
+});
+const rail = new Rail(file => {
+  summary.leaveSource();
+  select(file);
+});
 const editor = new Editor(async reopen => {
   await refresh(true);
   if (reopen && active?.path === reopen) edit();
 });
 let mode = readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
+const summary = new Summary(() => ({ mode, snapshot, active }), async (path, line) => {
+  const target = snapshot?.files.find(file => file.path === path);
+  if (!target || editor.busy || editor.active) return;
+  if (target !== active || loadingPatch) await select(target);
+  if (target !== active) return;
+  viewer.locate(line);
+  return viewer.oversized;
+}, () => rail.fit(), paths => rail.related(paths));
 $('mode').value = mode;
 let live = readPref('live', 'yes') !== 'no';
 let timer;
@@ -50,6 +65,7 @@ async function refresh(force, retryPatch = true) {
     const headChanged = snapshot?.head !== next.head;
     const index = snapshot?.files.findIndex(f => f.path === previous?.path) ?? 0;
     snapshot = next;
+    summary.update();
     patches.clear();
     $('repo').textContent = next.name;
     $('branch').textContent = next.branch === '(detached)' ? next.head.slice(0, 7) : next.branch;
@@ -85,6 +101,7 @@ async function select(file, restore = false, retry = true) {
   $('viewer').classList.remove('changing');
   $('review').disabled = false;
   active = file;
+  summary.update();
   remember('path-' + mode, file?.path ?? '');
   rail.highlight(file?.path, !restore);
   $('tools').hidden = $('copy').hidden = !file;
@@ -127,6 +144,7 @@ async function select(file, restore = false, retry = true) {
     // A file can change between the list and the patch requests. Re-read
     // the list once, even when periodic polling has been paused.
     if (e.status === 409 && retry) return refresh(true, false);
+    if (e.status === 413) return viewer.tooLarge();
     viewer.message('Preview unavailable', e.message, 'alert');
   } finally {
     clearTimeout(loading);
@@ -140,6 +158,7 @@ async function select(file, restore = false, retry = true) {
 
 function edit() {
   if (!active || $('edit').disabled || loadingPatch || editor.active || editor.busy) return;
+  summary.close();
   editor.open(active, mode, viewer.editLine());
 }
 
@@ -154,6 +173,7 @@ $('mode').onchange = () => {
   loadingPatch?.abort();
   snapshot = null;
   active = null;
+  summary.update();
   $('tools').hidden = $('copy').hidden = true;
   $('parent').textContent = $('name').textContent = '';
   rail.update({files: []}, 'switching');
@@ -206,8 +226,13 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (editor.busy) return;
-  if (event.metaKey || event.ctrlKey || event.altKey || event.target.matches('input, textarea, select')) return;
-  if (key === 'escape' && !$('shade').hidden) $('close-rail').click();
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (key === 'escape') {
+    if (!$('shade').hidden) $('close-rail').click();
+    else if (!$('summary').hidden) summary.close();
+    return;
+  }
+  if (event.target.matches('input, textarea, select')) return;
   if (Object.hasOwn(keys, key)) {
     event.preventDefault();
     keys[key]();

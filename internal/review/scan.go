@@ -150,6 +150,7 @@ func parseChanges(text, base string) (map[string]*change, error) {
 			}
 			c.Added += a
 			c.Deleted += d
+			c.hasStats = true
 		}
 		found[path] = c
 	}
@@ -291,6 +292,7 @@ func (r *Repo) scan(ctx context.Context, mode string, s status) (Snapshot, error
 // clear a review. Hash the actual text for working files within the limit.
 func (c *change) revision(root *os.Root, mode string, info os.FileInfo) {
 	c.worktree = info
+	c.scanMode = mode
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00", mode, c.Path, c.OldPath, c.Status, c.modes, c.before)
 	if mode == "staged" || c.Status == "D" {
@@ -306,6 +308,7 @@ func (c *change) revision(root *os.Root, mode string, info os.FileInfo) {
 			h.Write(data)
 			if c.Status == "?" {
 				c.Added, c.Binary = newFileStats(data)
+				c.hasStats = !c.Binary
 			}
 		}
 	}

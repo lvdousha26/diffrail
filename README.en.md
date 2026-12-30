@@ -2,9 +2,11 @@
 
 [简体中文](README.md) · [Download for Windows x64](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail.exe) · [Releases and checksums](https://github.com/lvdousha26/diffrail/releases/latest)
 
-Keep a Git diff open while a coding agent works. Press `V` when you finish reviewing a file. If the agent edits it again, the file returns to the unread list and the rest of your progress stays put.
+Keep a Git diff open while a coding agent works. For a large change, start with a few topics. See what changed and who it affects, then open the exact lines to check the explanation.
 
-![Diffrail with a file filter, two aligned versions of a TypeScript file and word-level highlighting](docs/review.png)
+![Diffrail showing a split diff and four topics with concise explanations of their effects](docs/summary.png)
+
+This example uses a synthetic repository and a mock provider. Reviewing, editing and paging through large files work without a model or API key.
 
 ## Run it
 
@@ -25,7 +27,26 @@ With Diffrail on your `PATH`, run `diffrail` anywhere inside a checkout. It open
 
 Place options before the directory. The portable build needs no Go installation, Node.js runtime or browser extension.
 
+## Explore a large diff
+
+Open **AI summary** and enter an OpenAI-compatible Chat Completions base URL, model name and your API key. The model must support JSON mode. Enter a base such as `https://api.openai.com/v1` or a full endpoint ending in `/chat/completions`. Remote providers require HTTPS and a key. Loopback services can use HTTP and an empty key.
+
+Choose **Current file** or **All changes** and click **Generate summary**. All changes covers the selected Git comparison, including entries hidden by file or review filters. One request produces 2–4 topics, or one for a single candidate. Each title names the change and the next sentence explains its effect. Hover to find related files, click a title to split it into up to four subtopics, or choose **Source** to inspect the local changes.
+
+| Mode | When requests run |
+| --- | --- |
+| On demand, the default | Load a new topic when you open it. Revisiting a topic reuses its result |
+| Prefetch one level | Prepare expandable children sequentially, up to four extra requests. Deeper prefetching waits until you open a child |
+
+The footer counts requests and reported tokens for this tab. Hover over it for input and output totals. **Stop** interrupts the active request and drops pending work. The provider may still charge for requests already sent. Changes to the reviewed scope invalidate the summary without starting another request.
+
+**Sampling and privacy**. Each request receives up to 12 locally prepared candidates. Broad changes use representative files from path ranges. Large files use excerpts from changed lines and hunks. Topics marked **Sampled** can miss details. Diffrail checks the grouping and source references. Verify model explanations against the code.
+
+After you click Generate, the configured provider can receive filenames, added and deleted lines, some hunk headings and change counts from the selected scope. Diffrail skips known binary and common credential files and masks some credential formats. These filters can miss secrets. Check the content and use a trusted service. Diffrail keeps the key in memory and sends it to your provider for authentication. Clear it in AI settings, exit the process, or let the session expire after 30 idle minutes.
+
 ## Review a change
+
+![Diffrail with a file filter, two aligned versions of a TypeScript file and word-level highlighting](docs/review.png)
 
 **All changes** compares HEAD with the working tree and includes new, non-ignored files. An edit that you stage and then undo in the working tree cancels out in this view. **Staged** shows what will go into a commit. **Unstaged** compares the working tree to the index. Repositories without a first commit work too.
 
@@ -43,8 +64,8 @@ A visible tab checks Git status and file metadata about every two seconds. Click
 Saving checks the on-disk contents, writes a temporary file in the same directory, then checks again before replacing the original. If another writer changed the file, you can copy the draft or reload. An external write can still race the final check and replacement. Pause continuous writers before saving. Replacement preserves ordinary permission bits but may change hard links, ACLs or extended attributes.
 
 - The editor accepts regular UTF-8 files up to 2 MiB and preserves the original BOM and LF or CRLF convention. Mixed endings, links and binary files are excluded.
-- Preview is limited to 4 MiB and 100,000 patch lines per file. Oversized untracked files have no line counts. Patches over 1,200 display rows render a moving window around the viewport. Large patches and exceptionally long lines use horizontal scrolling.
-- Open trusted checkouts only. The server binds to `127.0.0.1` with a fresh access token per launch. Keep the full URL private. Assets are bundled. Diffrail sends no code to a remote service and makes no model calls. Git may still run configured filters.
+- Patches over 1,200 display rows render a moving window around the viewport. Above 4 MiB or 100,000 patch lines per file, choose **Browse changed lines** to page through additions and deletions locally. Jump to a page or go straight to the end. Each page has up to 64 records, with very long lines split into fragments. The file list omits counts for oversized untracked files. Very large changes may still hit Git timeouts.
+- Open trusted checkouts only. The server binds to `127.0.0.1` with a fresh access token per launch. Keep the full URL private. Assets are bundled and model calls are off by default. Git may still run configured filters.
 
 ## Build and test
 
@@ -56,11 +77,12 @@ go test ./...
 go vet ./...
 ```
 
-Use `diffrail.exe` as the output name on Windows. Parser tests require Node.js. The optional browser test also requires Playwright and Chromium.
+Use `diffrail.exe` as the output name on Windows. Frontend tests require Node.js. The browser tests also require Playwright and Chromium. Summary tests use temporary Git repositories and a local mock provider with no real credentials.
 
 ```sh
-node --test tests/diff.test.mjs
+node --test tests/diff.test.mjs tests/summary-tree.test.mjs
 node tests/browser.cjs ./diffrail
+node tests/summary.cjs ./diffrail
 ```
 
 [MIT license](LICENSE)

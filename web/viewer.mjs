@@ -97,7 +97,9 @@ export class Viewer {
   active = 0;
   hunks = [];
 
-  constructor() {
+  constructor(browse, summarize) {
+    this.browse = browse;
+    this.summarize = summarize;
     $('split').onclick = () => this.layout(true);
     $('unified').onclick = () => this.layout(false);
     $('wrap').onclick = () => {
@@ -153,6 +155,7 @@ export class Viewer {
   }
 
   message(title, detail = '', glyph = 'diff') {
+    this.oversized = false;
     this.hunks = [];
     this.data = [];
     this.heads = [];
@@ -166,11 +169,24 @@ export class Viewer {
     this.controls();
   }
 
+  tooLarge() {
+    this.message('Preview unavailable', 'Preview exceeds 4 MiB or 100,000 lines.', 'file');
+    this.oversized = true;
+    const actions = element('div', 'ai-actions');
+    const browse = element('button', 'bordered', t('Browse changed lines'));
+    browse.onclick = this.browse;
+    const summarize = element('button', 'bordered', t('Summarize file'));
+    summarize.onclick = this.summarize;
+    actions.append(browse, summarize);
+    $('message').append(actions);
+  }
+
   load(file, raw, mode, head, restore) {
+    this.oversized = false;
     let count = 0;
     for (let i = 0; i < raw.length; i++) {
       if (raw.charCodeAt(i) === 10 && ++count > 100000) {
-        this.message('Preview unavailable', 'Preview exceeds 4 MiB or 100,000 lines.', 'alert');
+        this.tooLarge();
         return;
       }
     }
@@ -192,6 +208,7 @@ export class Viewer {
 
   paint(restore) {
     if (!this.hunks.length) return this.controls();
+    this.point = -1;
     const prevTop = patch.scrollTop;
     const prevLeft = patch.scrollLeft;
     const anchor = this.heads.length ? this.offset(this.active) : 0;
@@ -270,6 +287,7 @@ export class Viewer {
       } else {
         block.append(cell(entry, 'both', this.syntax));
       }
+      if (i === this.point) block.lastChild.classList.add('pointed');
     }
     rows.style.paddingTop = start * rowHeight + 'px';
     rows.style.paddingBottom = (this.data.length - end) * rowHeight + 'px';
@@ -290,13 +308,37 @@ export class Viewer {
 
   jump(delta) {
     if (!this.heads.length) return;
+    this.point = -1;
+    rows.querySelector('.pointed')?.classList.remove('pointed');
     const index = (this.active + delta + this.heads.length) % this.heads.length;
     this.setActive(index);
     patch.scrollTop = this.offset(index);
     this.target = patch.scrollTop;
   }
 
+  locate(line) {
+    if (!line || !this.heads.length) return;
+    const side = line.new ? 'new' : 'old';
+    const index = this.data.findIndex(row => {
+      const cell = this.split ? row[line.new ? 1 : 0] : row;
+      return cell?.[side] === line[side];
+    });
+    if (index < 0) return;
+    this.setActive(this.heads.findLastIndex(head => head <= index));
+    this.point = index;
+    patch.scrollTop = (this.virtual ? index * rowHeight : rows.children[index].offsetTop) - 52;
+    this.target = patch.scrollTop;
+    if (this.virtual) this.drawWindow();
+    rows.querySelector('.pointed')?.classList.remove('pointed');
+    rows.children[index - this.start]?.classList.add('pointed');
+  }
+
   editLine() {
+    if (this.point > this.heads[this.active] && this.point < (this.heads[this.active + 1] ?? this.data.length)) {
+      const row = this.data[this.point];
+      const focused = this.split ? row[1] : row;
+      if (focused?.new) return focused.new;
+    }
     const hunk = this.hunks[this.active];
     return hunk?.lines.find(l => l.kind === 'add')?.new ?? hunk?.newStart ?? 1;
   }

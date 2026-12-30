@@ -16,12 +16,13 @@ async function request(path, init) {
     throw new Error(t('Cannot reach Diffrail. Check that the local process is running.'));
   }
   if (response.ok || response.status === 304) return response;
+  const details = await response.json().catch(() => ({}));
   const message = {
     401: 'Open the complete link from the Diffrail terminal.',
     409: 'The file changed. Refresh and try again.',
     413: 'Preview exceeds 4 MiB or 100,000 lines.',
-  }[response.status] ?? (await response.json()).error;
-  throw Object.assign(new Error(t(message)), { status: response.status });
+  }[response.status] ?? details.error ?? response.statusText;
+  throw Object.assign(new Error(t(message)), { status: response.status, usage: details.usage, requested: details.requested });
 }
 
 export async function list(mode, tag, force, signal) {
@@ -31,10 +32,15 @@ export async function list(mode, tag, force, signal) {
   return { ...await res.json(), tag: res.headers.get('ETag') };
 }
 
-export async function fileRequest(endpoint, file, mode, extra = {}, signal) {
+export async function post(endpoint, body, signal) {
   const res = await request(endpoint, {
     signal, method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: file.path, revision: file.revision, mode, ...extra }),
+    body: JSON.stringify(body), keepalive: endpoint === 'ai/forget',
   });
+  if (res.status === 204) return;
   return endpoint === 'patch' ? res.text() : res.json();
+}
+
+export function fileRequest(endpoint, file, mode, extra = {}, signal) {
+  return post(endpoint, { path: file.path, revision: file.revision, mode, ...extra }, signal);
 }

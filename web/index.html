@@ -7,6 +7,7 @@
   <title>Diffrail</title>
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="summary.css">
   <script src="app.mjs" type="module"></script>
 </head>
 <body>
@@ -24,6 +25,9 @@
       <button id="unified" data-tip="Unified" data-key="D"><i data-icon="unified"></i><span data-t="Unified"></span></button>
       <button id="split" data-tip="Split" data-key="D"><i data-icon="split"></i><span data-t="Split"></span></button>
     </div>
+    <button id="ai-toggle" class="quiet" data-tip="AI summary" aria-controls="summary" aria-expanded="false">
+      <i data-icon="outline"></i><span data-t="AI summary"></span>
+    </button>
     <button id="keys" class="square" data-icon="keys" data-tip="Shortcuts" data-key="?"></button>
     <button id="settings" class="square" data-icon="settings" data-tip="Settings" popovertarget="options"></button>
     <div id="options" popover>
@@ -36,6 +40,7 @@
       <label><span data-t="Language"></span><select id="lang">
         <option value="en">English</option><option value="zh">简体中文</option>
       </select></label>
+      <button id="ai-settings"><i data-icon="outline"></i><span data-t="AI settings"></span><i data-icon="right"></i></button>
     </div>
   </header>
   <section id="workspace">
@@ -118,6 +123,57 @@
         <button id="shortcut-help"><kbd>?</kbd><span data-t="Shortcuts"></span></button>
       </footer>
     </main>
+    <aside id="summary" aria-labelledby="ai-title" hidden>
+      <div class="ai-head">
+        <button id="ai-back" class="square" data-icon="left" data-tip="Back" hidden></button>
+        <b id="ai-title" data-t="AI summary"></b>
+        <div class="spacer"></div>
+        <button id="ai-config" class="square" data-icon="settings" data-tip="AI settings"></button>
+        <button id="ai-close" class="square" data-icon="close" data-tip="Close"></button>
+      </div>
+      <div id="ai-controls">
+        <span id="ai-scope"></span>
+        <div class="switch">
+          <button id="ai-demand" data-t="On demand" aria-pressed="true"></button>
+          <button id="ai-prefetch" data-t="Prefetch one level" aria-pressed="false"></button>
+        </div>
+      </div>
+      <div id="ai-scroll">
+        <section id="ai-setup">
+          <div class="ai-field">
+            <b data-t="Scope"></b>
+            <div class="switch">
+              <button id="ai-all" data-t="All changes"></button>
+              <button id="ai-current" data-t="Current file"></button>
+            </div>
+            <span id="ai-selected"></span>
+          </div>
+          <label class="ai-field"><b data-t="API base URL"></b>
+            <input type="url" id="ai-base" value="https://api.openai.com/v1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="2048">
+          </label>
+          <label class="ai-field"><b data-t="Model"></b>
+            <input id="ai-model" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="256">
+          </label>
+          <label class="ai-field"><b>API Key</b>
+            <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096">
+          </label>
+          <p class="ai-note"><i data-icon="lock"></i><span data-t="The key stays in memory and expires after 30 minutes of inactivity."></span></p>
+          <p class="ai-disclosure" data-t="Generating sends filenames and change excerpts to this provider. Check for secrets first."></p>
+          <p id="ai-cost"></p>
+          <div id="ai-notice" role="status" hidden></div>
+          <div class="ai-actions">
+            <button id="ai-generate" class="solid" data-t="Generate summary"></button>
+            <button id="ai-forget" data-t="Clear key" hidden></button>
+          </div>
+        </section>
+        <div id="ai-content" hidden></div>
+      </div>
+      <div class="ai-footer" id="ai-footer">
+        <span id="ai-usage" role="status"></span>
+        <div class="spacer"></div>
+        <button id="ai-stop" class="bordered" data-t="Stop" hidden></button>
+      </div>
+    </aside>
   </section>
   <dialog id="help" aria-labelledby="help-title">
     <div class="dialog-head">

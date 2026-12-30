@@ -129,6 +129,7 @@ export class Editor {
     $('layout').inert = open;
     $('tools').inert = open;
     $('settings').disabled = open;
+    $('ai-toggle').disabled = open;
     $('toggle-rail').disabled = open;
   }
 

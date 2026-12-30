@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lvdousha26/diffrail/internal/edit"
+	"github.com/lvdousha26/diffrail/internal/outline"
 	"github.com/lvdousha26/diffrail/internal/review"
 )
 
@@ -29,6 +31,7 @@ type app struct {
 	repo     *review.Repo
 	readOnly bool
 	views    map[string]*view
+	sessions summarySessions
 }
 
 // Each comparison keeps its own immutable snapshot. Only paths from that
@@ -52,8 +55,13 @@ func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handl
 	mux.HandleFunc("GET /{asset}", asset)
 	mux.HandleFunc("GET /api/files", a.files)
 	mux.HandleFunc("POST /api/patch", a.file)
+	mux.HandleFunc("POST /api/lines", a.file)
 	mux.HandleFunc("POST /api/read", a.file)
 	mux.HandleFunc("POST /api/save", a.file)
+	mux.HandleFunc("POST /api/ai/start", a.startSummary)
+	mux.HandleFunc("POST /api/ai/summarize", a.summary)
+	mux.HandleFunc("POST /api/ai/source", a.summary)
+	mux.HandleFunc("POST /api/ai/forget", a.summary)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
@@ -73,7 +81,7 @@ func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handl
 				return
 			}
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -145,6 +153,11 @@ func (v *view) refresh(ctx context.Context, a *app, mode string, force bool) (st
 	if err != nil {
 		return "", nil, err
 	}
+	// Worktree writes outside the index do not affect a staged comparison.
+	if (v.probe == probe || mode == "staged") && bytes.Equal(body, v.body) {
+		v.probe = probe
+		return v.tag, v.body, nil
+	}
 	v.files = make(map[string]review.File, len(snapshot.Files))
 	for _, f := range snapshot.Files {
 		v.files[f.Path] = f
@@ -160,30 +173,43 @@ type fileRequest struct {
 	Path     string  `json:"path"`
 	Revision string  `json:"revision"`
 	Context  int     `json:"context"`
+	Page     int     `json:"page"`
 	Version  string  `json:"version"`
 	Text     *string `json:"text"`
 }
 
-func (a *app) file(w http.ResponseWriter, r *http.Request) {
-	patch := r.URL.Path == "/api/patch"
-	save := r.URL.Path == "/api/save"
+func decodeRequest(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		fail(w, http.StatusUnsupportedMediaType, "expected JSON")
-		return
+		return false
 	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(dst) != nil || decoder.Decode(new(any)) != io.EOF {
+		fail(w, http.StatusBadRequest, "invalid JSON request")
+		return false
+	}
+	return true
+}
+
+func (a *app) file(w http.ResponseWriter, r *http.Request) {
+	patch := r.URL.Path == "/api/patch"
+	lines := r.URL.Path == "/api/lines"
+	save := r.URL.Path == "/api/save"
 	var limit int64 = 64 << 10
 	if save {
 		limit = 13 << 20 // 2 MiB text, JSON escapes and metadata
 	}
 	var q fileRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || q.Path == "" || a.views[q.Mode] == nil {
+	if !decodeRequest(w, r, limit, &q) {
+		return
+	}
+	if q.Path == "" || a.views[q.Mode] == nil {
 		fail(w, http.StatusBadRequest, "invalid file request")
 		return
 	}
-	if !patch && (a.readOnly || q.Mode == "staged") {
+	if !patch && !lines && (a.readOnly || q.Mode == "staged") {
 		fail(w, http.StatusForbidden, "read-only comparison")
 		return
 	}
@@ -199,12 +225,22 @@ func (a *app) file(w http.ResponseWriter, r *http.Request) {
 		a.patch(w, r, f, q)
 		return
 	}
+	if lines {
+		page, err := outline.Source(r.Context(), a.repo, q.Mode, outline.Scope{Files: []review.File{f}}, 0, q.Page)
+		if err != nil {
+			summaryError(w, err)
+			return
+		}
+		sendJSON(w, http.StatusOK, page)
+		return
+	}
 	if f.Status == "D" || f.Binary {
 		fail(w, http.StatusUnprocessableEntity, "this change cannot be edited")
 		return
 	}
 
 	var doc edit.Document
+	var err error
 	if save {
 		if q.Text == nil || q.Version == "" {
 			fail(w, http.StatusBadRequest, "missing document or version")
@@ -257,7 +293,11 @@ func (a *app) patch(w http.ResponseWriter, r *http.Request, f review.File, q fil
 }
 
 func fail(w http.ResponseWriter, code int, message string) {
+	sendJSON(w, code, map[string]string{"error": message})
+}
+
+func sendJSON(w http.ResponseWriter, code int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	_ = json.NewEncoder(w).Encode(value)
 }

@@ -204,6 +204,8 @@ func TestFileDirectoryTransitions(t *testing.T) {
 	tr.git("add", "-A")
 	for _, mode := range []string{"all", "staged"} {
 		files := tr.scan(mode)
+		tr.checkChanges(mode, files["pkg"], Change{Old: 1, Text: "gone", Hunk: true})
+		tr.checkChanges(mode, files["flat/child"], Change{Old: 1, Text: "obsolete", Hunk: true})
 		for path, want := range map[string]string{
 			"pkg": "-gone", "pkg/sub.js": "+child", "flat": "+parent", "flat/child": "-obsolete",
 			"down/test.ts": "rename from down\nrename to down/test.ts", "down/extra.ts": "+add sibling",
@@ -227,6 +229,7 @@ func TestFileDirectoryTransitions(t *testing.T) {
 	if patch, err := tr.Patch(t.Context(), "staged", flat, 3); !errors.Is(err, ErrStale) || patch != "" {
 		t.Fatalf("stale path matched a child: %q, %v", patch, err)
 	}
+	tr.rejectChanges("staged", flat, ErrStale)
 }
 
 func TestRevisionAndProbe(t *testing.T) {
@@ -418,6 +421,18 @@ func TestNoUntrackedSymlinkTraversal(t *testing.T) {
 		if err == nil || p != "" {
 			t.Fatalf("accepted symlink %q", path)
 		}
+		// Even matching metadata cannot authorize a link to .git or a
+		// directory outside the root.
+		info, err := os.Lstat(filepath.Join(tr.Dir, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := File{Path: path, Status: "?", scanMode: "all", worktree: info}
+		want := ErrStale
+		if path == "link" {
+			want = ErrNotText
+		}
+		tr.rejectChanges("all", f, want)
 	}
 }
 
@@ -434,4 +449,8 @@ func TestDirtySubmodule(t *testing.T) {
 		t.Fatalf("dirty submodule: %+v", files)
 	}
 	tr.patch("all", files["child"], "Subproject commit", "-dirty")
+	if files["child"].CanSummarize() {
+		t.Fatal("submodule advertised as text")
+	}
+	tr.rejectChanges("all", files["child"], ErrNotText)
 }

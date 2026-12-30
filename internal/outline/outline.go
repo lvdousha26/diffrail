@@ -1,0 +1,387 @@
+// Package outline maps a bounded list of model inputs back to exact portions
+// of a Git change. The model assigns IDs, never paths or line numbers.
+package outline
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/lvdousha26/diffrail/internal/provider"
+	"github.com/lvdousha26/diffrail/internal/review"
+)
+
+const (
+	maxItems    = provider.MaxItems
+	maxLabel    = 420
+	sampleBytes = 1280
+	blockLines  = 36
+	maxProbes   = 3
+)
+
+var ErrEmpty = errors.New("no eligible changes")
+
+// A scope holds either complete files or ordered, disjoint intervals in one
+// file. Intervals count streamed records, so even a single long line can be
+// inspected in pieces. Their bounds are never supplied by the browser.
+type Scope struct {
+	Files []review.File
+	spans []span
+}
+
+type span struct {
+	start, end int
+}
+
+type Detail struct {
+	Path       string `json:"path"`
+	Files      int    `json:"files"`
+	Old        int    `json:"old"`
+	New        int    `json:"new"`
+	Added      int    `json:"added"`
+	Deleted    int    `json:"deleted"`
+	Incomplete bool   `json:"incomplete"`
+	Partial    bool   `json:"partial"`
+	Expandable bool   `json:"expandable"`
+}
+
+type candidate struct {
+	scope           Scope
+	detail          Detail
+	label, evidence string
+	tail            string // Last intact block when the middle was omitted.
+}
+
+type Plan []candidate
+
+func (p Plan) Items() []provider.Item {
+	items := make([]provider.Item, len(p))
+	for i, c := range p {
+		evidence := c.evidence
+		if c.tail != "" {
+			evidence = excerpt(evidence, c.tail)
+		}
+		items[i] = provider.Item{
+			ID: i + 1, Label: truncate(Redact(c.label), maxLabel), Evidence: Redact(evidence),
+			Partial: c.detail.Partial,
+		}
+	}
+	return items
+}
+
+// Combine is called after the provider has validated the exact partition.
+// Preserve source order even when the model orders evidence by importance.
+func (p Plan) Combine(ids []int) (Scope, Detail) {
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	var scope Scope
+	var d Detail
+	for i, id := range ids {
+		c := p[id-1]
+		if i == 0 {
+			d.Path, d.Old, d.New = c.detail.Path, c.detail.Old, c.detail.New
+		}
+		if i == 0 || len(c.scope.spans) == 0 {
+			scope.Files = append(scope.Files, c.scope.Files...)
+		}
+		scope.spans = append(scope.spans, c.scope.spans...)
+		d.Added += c.detail.Added
+		d.Deleted += c.detail.Deleted
+		d.Partial = d.Partial || c.detail.Partial
+		d.Incomplete = d.Incomplete || c.detail.Incomplete
+		d.Expandable = d.Expandable || c.detail.Expandable
+	}
+	d.Files = len(scope.Files)
+	d.Expandable = d.Expandable || len(ids) > 1
+	return scope, d
+}
+
+func truncate(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
+}
+
+// Redact intact blocks before cutting a value away from its field name.
+// Only the final candidates incur this cost, not every discarded line.
+func excerpt(a, b string) string {
+	const gap = "\n…\n"
+	if a == b {
+		a = Redact(a)
+		if len(a) <= sampleBytes {
+			return a
+		}
+		b = a
+	} else {
+		a, b = Redact(a), Redact(b)
+	}
+	n := (sampleBytes - len(gap)) / 2
+	offset := max(0, len(b)-n)
+	for offset < len(b) && !utf8.RuneStart(b[offset]) {
+		offset++
+	}
+	return truncate(a, n) + gap + b[offset:]
+}
+
+func (c *candidate) limitSample() {
+	if c.tail == "" && len(c.evidence) > sampleBytes {
+		c.tail = c.evidence
+		c.detail.Partial, c.detail.Expandable = true, true
+	}
+}
+
+// Prepare scans only representatives for a broad file list. Once a single
+// file is opened, its changes are streamed into a bounded set of candidates.
+func Prepare(ctx context.Context, r *review.Repo, mode string, scope Scope) (Plan, error) {
+	if len(scope.Files) == 0 {
+		return nil, ErrEmpty
+	}
+	if len(scope.Files) == 1 {
+		return filePlan(ctx, r, mode, scope)
+	}
+	var out Plan
+	n := min(len(scope.Files), maxItems)
+	for i := range n {
+		first, end := i*len(scope.Files)/n, (i+1)*len(scope.Files)/n
+		c, err := sampleFiles(ctx, r, mode, scope.Files[first:end])
+		if err != nil {
+			return nil, err
+		}
+		if len(c.scope.Files) > 0 {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrEmpty
+	}
+	return out, nil
+}
+
+// Prefer the most changed file. Invalid text may be detectable only at EOF.
+// Avoid scanning a whole directory on repeated failures, and leave untried
+// paths available for a narrower review without claiming to have read them.
+func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []review.File) (candidate, error) {
+	var c candidate
+	for attempt := 0; attempt < maxProbes; attempt++ {
+		rep := 0
+		for j, f := range files {
+			if f.Added+f.Deleted > files[rep].Added+files[rep].Deleted {
+				rep = j
+			}
+		}
+		f := files[rep]
+		plan, err := filePlan(ctx, r, mode, Scope{Files: []review.File{f}})
+		if errors.Is(err, review.ErrNotText) {
+			if len(files) == 1 {
+				return candidate{}, nil
+			}
+			if attempt == 0 {
+				files = slices.Clone(files)
+			}
+			files = slices.Delete(files, rep, rep+1)
+			continue
+		}
+		if err != nil {
+			return candidate{}, err
+		}
+		c = plan[0]
+		for _, part := range plan[1:] {
+			c = join(c, part)
+		}
+		c.limitSample()
+		f.Added, f.Deleted = c.detail.Added, c.detail.Deleted
+		c.label = fileLabel(f)
+		break
+	}
+	c.scope = Scope{Files: files}
+	if len(files) == 1 && c.label != "" {
+		return c, nil
+	}
+	description := "Metadata only. No code sampled."
+	if c.label != "" {
+		description = "Sample: " + c.label
+	}
+	c.label = fmt.Sprintf("Files (%d) from %s to %s. %s", len(files),
+		truncate(Redact(files[0].Path), 100), truncate(Redact(files[len(files)-1].Path), 100), description)
+	for _, other := range files {
+		if other.Path == c.detail.Path {
+			continue
+		}
+		c.detail.Incomplete = c.detail.Incomplete || !other.HasStats()
+		c.detail.Added += other.Added
+		c.detail.Deleted += other.Deleted
+	}
+	c.detail.Path, c.detail.Files = files[0].Path, len(files)
+	c.detail.Old, c.detail.New = 0, 0
+	c.detail.Partial, c.detail.Expandable = true, true
+	return c, nil
+}
+
+func fileLabel(f review.File) string {
+	label := f.Path
+	if f.OldPath != "" {
+		label = f.OldPath + " → " + f.Path
+	}
+	return fmt.Sprintf("%s %s (+%d -%d)", f.Status, label, f.Added, f.Deleted)
+}
+
+// Use the same numbering for preparing model input and local evidence.
+func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forModel bool, visit func(int, review.Change)) error {
+	f := s.Files[0]
+	idx, region := 0, 0
+	var previous string
+	var hidden bool
+	err := r.WalkChanges(ctx, mode, f, func(line review.Change) error {
+		// A credential assignment may span several 4096-byte fragments.
+		// Track it even before the requested span. Ordinary lines do not
+		// need this additional check, and the local viewer stays verbatim.
+		if forModel {
+			if !line.Continued {
+				hidden = false
+			} else if !hidden && strings.ContainsAny(previous, ":=") {
+				hidden = strings.HasSuffix(Redact(previous), redacted)
+			}
+			previous = line.Text
+			if hidden {
+				line.Text = redacted
+			}
+		}
+		n := idx
+		idx++
+		if len(s.spans) > 0 {
+			for region < len(s.spans) && n >= s.spans[region].end {
+				region++
+			}
+			if region == len(s.spans) || n < s.spans[region].start {
+				return nil
+			}
+		}
+		visit(n, line)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(s.spans) > 0 && idx < s.spans[len(s.spans)-1].end {
+		return review.ErrStale
+	}
+	return nil
+}
+
+func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Plan, error) {
+	f := scope.Files[0]
+	var p Plan
+	var block candidate
+	var text strings.Builder
+	var region int
+	width, weight := 1, 0
+	// Pair adjacent blocks when the sample fills up. Double the size of
+	// subsequent buckets so the tail gets the same resolution as the head.
+	flush := func() {
+		if text.Len() == 0 {
+			return
+		}
+		block.evidence = text.String()
+		text.Reset()
+		if weight == width {
+			weight = 0
+		}
+		if weight == 0 && len(p) == maxItems {
+			for i := range maxItems / 2 {
+				p[i] = join(p[i*2], p[i*2+1])
+			}
+			p = p[:maxItems/2]
+			width *= 2
+		}
+		if weight == 0 {
+			p = append(p, block)
+		} else {
+			p[len(p)-1] = join(p[len(p)-1], block)
+		}
+		weight++
+		block = candidate{}
+	}
+	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) {
+		boundary := line.Hunk
+		if region < len(scope.spans) && index >= scope.spans[region].end {
+			region++
+			boundary = true
+		}
+		if text.Len() != 0 && (boundary || text.Len()+len(line.Text)+18 > sampleBytes ||
+			index-block.scope.spans[0].start >= blockLines) {
+			flush()
+		}
+		if text.Len() == 0 {
+			block.scope = Scope{Files: scope.Files, spans: []span{{start: index}}}
+			block.detail = Detail{Path: f.Path, Files: 1, Old: line.Old, New: line.New}
+			if line.Header != "" {
+				text.WriteString(line.Header)
+				text.WriteByte('\n')
+			}
+		}
+		block.scope.spans[0].end = index + 1
+		if line.Old > 0 {
+			if !line.Continued {
+				block.detail.Deleted++
+			}
+			fmt.Fprintf(&text, "-%d ", line.Old)
+		} else {
+			if !line.Continued {
+				block.detail.Added++
+			}
+			fmt.Fprintf(&text, "+%d ", line.New)
+		}
+		if line.Continued {
+			text.WriteString("…")
+		}
+		text.WriteString(line.Text)
+		text.WriteByte('\n')
+	})
+	if err != nil {
+		return nil, err
+	}
+	flush()
+	if len(p) == 0 {
+		if len(scope.spans) > 0 {
+			return nil, review.ErrStale
+		}
+		return Plan{{scope: scope, label: fileLabel(f), detail: Detail{Path: f.Path, Files: 1, Partial: true}}}, nil
+	}
+	for i := range p {
+		d := &p[i].detail
+		p[i].label = fmt.Sprintf("%s %s · part %d/%d · +%d -%d", f.Status, f.Path, i+1, len(p), d.Added, d.Deleted)
+		if len(p) > 1 {
+			p[i].limitSample()
+		}
+	}
+	return p, nil
+}
+
+func join(a, b candidate) candidate {
+	for _, sp := range b.scope.spans {
+		tail := &a.scope.spans[len(a.scope.spans)-1]
+		if tail.end == sp.start {
+			tail.end = sp.end
+		} else {
+			a.scope.spans = append(a.scope.spans, sp)
+		}
+	}
+	a.detail.Added += b.detail.Added
+	a.detail.Deleted += b.detail.Deleted
+	a.detail.Expandable = true
+	if a.tail == "" && b.tail == "" && len(a.evidence)+len(b.evidence) <= sampleBytes {
+		a.evidence += b.evidence
+	} else {
+		a.tail = cmp.Or(b.tail, b.evidence)
+		a.detail.Partial = true
+	}
+	return a
+}
