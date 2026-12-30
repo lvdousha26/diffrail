@@ -18,6 +18,9 @@ func (r *Repo) Committed(ctx context.Context, before, after string, paths []stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if r.static != nil {
+		return nil, nil
+	}
 	if !fullObjectID.MatchString(after) || before != "" && (len(before) != len(after) || !fullObjectID.MatchString(before)) {
 		return nil, errors.New("invalid commit ID")
 	}

@@ -28,6 +28,8 @@ export function targetFor(node, active) {
   return { node, path, file, line, matches };
 }
 
+const linkedLines = '.add, .del, .read-line';
+
 function matchesCell(target, cell) {
   const { old, line } = cell.dataset;
   return old ? target.matches('del', +old) : target.matches('add', +line);
@@ -44,7 +46,7 @@ export class HoverLinks {
     Object.assign(this, { patch, content, show });
     patch.onpointerover = event => {
       if (event.pointerType === 'touch' || !this.groups) return;
-      const cell = event.target.closest('.add, .del');
+      const cell = event.target.closest(linkedLines);
       if (cell?.contains(event.relatedTarget)) return;
       this.mark(cell ? this.targets.filter(t => !t.node.outdated && t.path === this.path && matchesCell(t, cell)) : [], true);
     };
@@ -101,7 +103,7 @@ export class HoverLinks {
       const request = this.request = new AbortController();
       await this.show(target, request.signal);
       if (request.signal.aborted || this.path !== target.path) return;
-      for (const cell of this.patch.querySelectorAll('.add, .del')) {
+      for (const cell of this.patch.querySelectorAll(linkedLines)) {
         if (matchesCell(target, cell)) cell.classList.add('linked');
       }
     }, 180);

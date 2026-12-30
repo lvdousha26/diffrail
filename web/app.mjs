@@ -1,5 +1,6 @@
 import { $, t, copy, readPref, remember, setupUI, toast } from './ui.mjs';
-import { list, fileRequest, post } from './api.mjs';
+import { list, fileRequest, post, sourceID, switchSource } from './api.mjs';
+import { setupSources, showSource } from './sources.mjs';
 import { Rail } from './rail.mjs';
 import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
@@ -25,7 +26,9 @@ const editor = new Editor(async reopen => {
   if (reopen && active?.path === reopen) edit();
   restoreSummary();
 });
-let mode = readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
+let mode = sourceID ? 'all' : readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
+const pathKey = () => 'path-' + (sourceID || mode);
+setupSources(() => !editor.active && !editor.busy);
 const summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths));
 const links = new HoverLinks($('patch'), $('ai-content'), preview);
 summary.onRendered = () => {
@@ -65,10 +68,11 @@ let timer;
 const patches = new Map();
 
 function updateLive() {
+  clearTimeout(timer);
+  if (snapshot?.kind) return;
   $('live').setAttribute('aria-pressed', live);
   $('live').querySelector('span').textContent = t(live ? 'Live' : 'Paused');
   remember('live', live ? 'yes' : 'no');
-  clearTimeout(timer);
   if (live && !document.hidden) timer = setTimeout(() => refresh(false), 2000);
 }
 
@@ -96,13 +100,14 @@ async function refresh(force, retryPatch = true) {
     const headChanged = snapshot?.head !== next.head;
     const index = snapshot?.files.findIndex(f => f.path === previous?.path) ?? 0;
     snapshot = next;
+    showSource(next);
     summary.update();
     patches.clear();
-    $('repo').textContent = next.name;
+    $('repo').textContent = next.kind === 'document' ? t('Document') : next.name;
     $('branch').textContent = next.branch === '(detached)' ? next.head.slice(0, 7) : next.branch;
     $('read-only').hidden = !next.readOnly;
-    rail.update(next, mode);
-    const targetPath = previous?.path ?? readPref('path-' + mode);
+    rail.update(next, sourceID || mode);
+    const targetPath = previous?.path ?? readPref(pathKey());
     const selected = next.files.find(f => f.path === targetPath)
       ?? next.files[Math.min(Math.max(index, 0), next.files.length - 1)];
     if (!selected || force || loadingPatch || headChanged || previous?.revision !== selected.revision || selected.path !== previous?.path) {
@@ -110,6 +115,15 @@ async function refresh(force, retryPatch = true) {
     }
   } catch (e) {
     if (request.signal.aborted) return;
+    if (e.status === 410 && sourceID) {
+      remember('expired-source', 'yes');
+      switchSource();
+      return;
+    }
+    if (e.status === 400 && !snapshot && mode !== 'all') {
+      mode = $('mode').value = 'all';
+      return refresh(true);
+    }
     if (e.status === 401) live = false;
     if (!snapshot && !editor.active) viewer.message('Unable to refresh', e.message, 'alert');
     else {
@@ -134,13 +148,18 @@ async function select(file, restore = false, retry = true) {
   active = file;
   links.select(file?.path);
   summary.update();
-  remember('path-' + mode, file?.path ?? '');
+  remember(pathKey(), file?.path ?? '');
   rail.highlight(file?.path, !restore);
   $('tools').hidden = $('copy').hidden = !file;
   $('parent').textContent = $('name').textContent = '';
   $('name').parentNode.title = file?.path ?? '';
-  document.title = (file ? file.path.split('/').pop() + ' · ' : '') + snapshot.name + ' — Diffrail';
+  document.title = snapshot.kind === 'welcome' ? 'Diffrail' :
+    (file && file.path !== snapshot.name ? file.path.split('/').pop() + ' · ' : '') + snapshot.name + ' — Diffrail';
   if (!file) {
+    if (snapshot.kind) {
+      viewer.message(snapshot.kind === 'compare' ? 'No text differences' : 'No readable files', '', 'file');
+      return;
+    }
     const title = { all: 'Working tree clean', staged: 'No staged changes', unstaged: 'No unstaged changes' }[mode];
     viewer.message(title, live ? 'New changes will appear here.' : '', 'check-circle');
     return;
@@ -159,7 +178,7 @@ async function select(file, restore = false, retry = true) {
   loadingPatch = request;
   $('review').disabled = true;
   const loading = setTimeout(() => {
-    if (!request.signal.aborted) viewer.message('Loading changes…');
+    if (!request.signal.aborted) viewer.message(file.reading ? 'Loading text…' : 'Loading changes…');
   }, restore ? 800 : 150);
   if (!restore) $('viewer').classList.add('changing');
   try {
@@ -255,10 +274,10 @@ const keys = {
   n: () => viewer.jump(1), p: () => viewer.jump(-1),
   v: () => $('review').click(), w: () => $('wrap').click(),
   b: () => $('toggle-rail').click(), d: () => viewer.layout(!viewer.split),
-  '/': () => rail.focusFilter(), r: () => refresh(true), e: edit, '?': () => $('help').showModal(),
+  '/': () => rail.focusFilter(), r: () => !snapshot?.kind && refresh(true), e: edit, '?': () => $('help').showModal(),
 };
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.defaultPrevented || $('help').open || $('options').matches(':popover-open')) return;
+  if (event.isComposing || event.defaultPrevented || $('help').open || $('source-dialog').open || snapshot?.kind === 'welcome' || $('options').matches(':popover-open')) return;
   const key = event.key.toLowerCase();
   if (editor.active) {
     if ((event.ctrlKey || event.metaKey) && key === 's') {
@@ -282,6 +301,6 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('visibilitychange', () => {
   clearTimeout(timer);
-  if (!document.hidden && live) refresh(false);
+  if (!document.hidden && live && !snapshot?.kind) refresh(false);
 });
 refresh(true);

@@ -30,7 +30,7 @@ func (t *topic) locate(scopes []outline.Scope) {
 			if t.Files > 1 {
 				t.Paths = append(t.Paths, f.Path)
 			}
-			if changes := f.Added + f.Deleted; changes > size {
+			if changes := f.Added + f.Deleted + f.Lines; changes > size {
 				t.Path, size = f.Path, changes
 				if len(ranges) > 0 {
 					t.Old, t.New = ranges[0][0], ranges[0][2]

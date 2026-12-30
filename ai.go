@@ -21,6 +21,7 @@ import (
 type summarySessions struct {
 	mu      sync.Mutex
 	entries map[string]*summarySession
+	closed  bool
 }
 
 type summarySession struct {
@@ -151,6 +152,10 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	ss := &a.sessions
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
+	if ss.closed {
+		fail(w, http.StatusGone, "source expired")
+		return
+	}
 	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(),
 		path: q.Path, revision: files[q.Path].Revision}
 	if q.Session != "" {
@@ -171,6 +176,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		client.SetSource(a.repo.Kind)
 		s.client = client
 	}
 	if len(ss.entries) >= 8 {

@@ -53,7 +53,19 @@ type Result struct {
 type Client struct {
 	endpoint   *url.URL
 	model, key string
+	source     string
 	http       *http.Client
+}
+
+// SetSource selects how the model should read the input. Call it once
+// after New, before sharing the client with any summary or estimate jobs.
+func (c *Client) SetSource(kind string) {
+	switch kind {
+	case "document", "project", "compare":
+		c.source = kind
+	default:
+		c.source = "" // Working tree, patches and PRs share Git prompts.
+	}
 }
 
 var (
@@ -162,7 +174,7 @@ type messages struct {
 	system, user string
 }
 
-func (op operation) prepare(lang string, items []Item) (messages, error) {
+func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
 	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems || op == merge && len(items) <= 4 {
 		return messages{}, errInput
 	}
@@ -187,7 +199,7 @@ func (op operation) prepare(lang string, items []Item) (messages, error) {
 	if len(user) > maxInputBytes {
 		return messages{}, errInput
 	}
-	return messages{op.instructions(lang, len(items)), user}, nil
+	return messages{op.instructions(c.source, lang, len(items)), user}, nil
 }
 
 // Estimate budgets a full batch locally, using the actual system prompt and
@@ -199,7 +211,7 @@ func (c *Client) Estimate(lang string, items []Item, merging bool) (int, error) 
 	if merging {
 		op = merge
 	}
-	prompt, err := op.prepare(lang, items)
+	prompt, err := c.prepare(op, lang, items)
 	if err != nil {
 		return 0, err
 	}
@@ -227,7 +239,7 @@ func textTokens(text string) int {
 }
 
 func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, error) {
-	prompt, err := op.prepare(lang, items)
+	prompt, err := c.prepare(op, lang, items)
 	if err != nil {
 		return nil, err
 	}

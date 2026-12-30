@@ -1,8 +1,8 @@
 # Diffrail
 
-[简体中文](README.md) · [Download for Windows x64](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail.exe) · [Releases and checksums](https://github.com/lvdousha26/diffrail/releases/latest)
+[简体中文](README.md) · [Windows x64 executable](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail.exe) · [Portable ZIP with DSH plugin](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail-windows-amd64.zip) · [Releases and checksums](https://github.com/lvdousha26/diffrail/releases/latest)
 
-Keep a Git diff open while a coding agent works. For a large change, start with a few topics. See what changed and who it affects, then open the exact lines to check the explanation.
+Keep a Git diff open in your local browser while a coding agent works. Start with a few topics, see what changed and who it affects, then check the exact lines. You can also explore public pull requests, projects, documents and papers.
 
 ![Diffrail showing a split diff and four topics with concise explanations of their effects](docs/summary.png)
 
@@ -10,7 +10,7 @@ This example uses a synthetic repository and a mock provider. Reviewing, editing
 
 ## Run it
 
-You need Git on your path and a modern browser. On Windows, drag a repository folder onto `diffrail.exe` or give it a path in PowerShell.
+Use a modern browser. Live worktree review also needs Git on your path. On Windows, drag a project folder or document onto `diffrail.exe` or give it a path in PowerShell.
 
 ```powershell
 .\diffrail.exe "D:\code\my-project"
@@ -21,11 +21,48 @@ With Diffrail on your `PATH`, run `diffrail` anywhere inside a checkout. It open
 | Option | Behavior |
 | --- | --- |
 | `--read-only` | Disable the editor on the server |
+| `--project` | Read the directory as a project, ignoring its Git history |
 | `--no-open` | Print the local URL without opening a browser |
 | `--port 7820` | Choose a loopback port instead of using an available one |
 | `--version` | Print the version and exit |
 
-Place options before the directory. The portable build needs no Go installation, Node.js runtime or browser extension.
+Place options before paths. The standalone viewer needs no Go installation, Node.js runtime or browser extension.
+
+## Open other sources
+
+Click the folder icon at the top left to choose a file or folder, or paste a public GitHub PR link. Starting outside a worktree without arguments opens the same chooser. Select **Compare two versions**, then choose the earlier and later versions in order. Imports are read-only. Use the back arrow to return to the original workspace.
+
+Opening a source displays the text or diff. For an explanation of module responsibilities, research claims or the effects of edits, choose **Review by topic**, configure a provider and start a summary.
+
+| Source | Command | What you see |
+| --- | --- | --- |
+| Public pull request | `diffrail https://github.com/octocat/Hello-World/pull/6` | An anonymous GitHub diff with file and line counts checked against PR metadata |
+| Local patch | `diffrail changes.patch` | A unified diff or a single-commit `git format-patch` saved as `.diff` or `.patch`. No patch is applied |
+| Project without history | `diffrail --project .` | Current modules, responsibilities and dependencies |
+| Two folders | `diffrail old new` | Differences between files paired by relative path |
+| Document or paper | `diffrail paper.pdf` | Topics linked to the text, with claims, evidence and limitations distinguished |
+| Two versions | `diffrail draft.docx final.docx` | Text differences and their effect on wording, claims or evidence |
+
+![Hovering over a topic highlights the corresponding results in a sample paper](docs/reading.png)
+
+This example uses a fictional paper and a mock model. Single documents keep extracted line numbers. The file rail starts collapsed. Press `B` to show it.
+
+- Read UTF-8 text, source files, Markdown, LaTeX source, DOCX body text and PDFs with a text layer. PDF extraction requires Poppler's `pdftotext` on your path. Check with `pdftotext -v`. Page breaks are retained. Columns, formulas and images may lose detail. Scanned pages need separate OCR.
+- Public PRs are subject to GitHub's anonymous rate limit. Diffrail rejects diffs over 16 MiB and inconsistent totals. For private or oversized PRs, export a complete local unified patch within the import limits.
+- Folder imports filter common credential stores, dependencies, build directories and binary files. Other files ignored by `.gitignore` may appear. Check the file list and skipped count. An unreadable version excludes both sides of that pair.
+- Each input and the generated diff are capped at 32 MiB apiece, with at most 10,000 distinct file paths. Each text file and the generated diff are limited to about 500,000 lines. Browser imports stay in local memory. Up to four active imports share a process and expire after two idle hours. Reopen a source to read a new version.
+
+## DeepSeek Harness plugin
+
+Extract the [Windows ZIP](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail-windows-amd64.zip) and run these commands in its root directory.
+
+```powershell
+$plugin = (Resolve-Path -LiteralPath '.\plugins\dsh').Path
+dsh plugin --profile web add $plugin
+dsh --profile web
+```
+
+In a local DSH Web session, click the Diffrail icon in the Files sidebar. The default action opens read-only. Use the menu for editing or stopping the viewer. The plugin launches Diffrail without sharing DSH model credentials. Tested with DSH `0.4.0-rc.2`. See [installation, usage and removal](plugins/dsh/README.en.md).
 
 ## Explore a large diff
 
@@ -45,7 +82,7 @@ Hover over a changed line to highlight the corresponding topic. Pause over a top
 
 **Updating a review**. Editing pauses review. After a save or external write, topics tied to changed files are marked out of date. Other branches remain available. Click **Update changes** to refresh. Every block reuses unchanged blocks and intact subtrees. Quick sample reuses groups for identical model inputs. Optional **Auto-update** sends fresh changes after about three quiet seconds with the panel visible. It can incur additional charges. Closing the panel disables it. The comparison follows HEAD. When a branch advances, a notice lists previously changed paths affected by the net commit diff. A history lookup timeout skips the notice.
 
-**Privacy**. Generating a review can send filenames, added and deleted lines, hunk headings and counts to your chosen provider. Every block sends all eligible changes. Diffrail skips known binary and common credential files and masks some credential formats. Filters can miss secrets. Check the content and use a trusted service. The key and cache live in session memory. The key goes only to your provider. Clearing the key, reloading the page, quitting or 30 idle minutes ends the session. Changing the interface language reloads the page and changes the language of new summaries.
+**Privacy**. Generating a review can send filenames, text or diff excerpts, headings and counts to your chosen provider. Every block sends all eligible material, potentially a whole paper or project. Diffrail skips known binary and common credential files and masks some credential formats. Filters can miss secrets. Check the content and use a trusted service. The key and cache live in session memory. The key goes only to your provider. Clearing the key, reloading the page, quitting or 30 idle minutes ends the session. Changing the interface language reloads the page and changes the language of new summaries.
 
 ## Review a change
 
@@ -75,16 +112,17 @@ Saving checks the on-disk contents, writes a temporary file in the same director
 Go 1.25.1 or later and Git are required. The browser UI is embedded directly in the binary.
 
 ```sh
-go build -trimpath -buildvcs=false -ldflags="-s -w" -o diffrail .
+go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/diffrail .
 go test ./...
 go vet ./...
 ```
 
-Use `diffrail.exe` as the output name on Windows. Frontend tests require Node.js. The browser tests also require Playwright and Chromium. Summary tests use temporary Git repositories and a local mock provider with no real credentials.
+Use `dist/diffrail.exe` as the output name on Windows. Frontend tests require Node.js. The browser tests also require Playwright and Chromium. Summary tests use temporary Git repositories and a local mock provider with no real credentials.
 
 ```sh
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
+node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
 ```
 
 [MIT license](LICENSE)

@@ -1,5 +1,5 @@
 // Package outline maps a bounded list of model inputs back to exact portions
-// of a Git change. The model assigns IDs, never paths or line numbers.
+// of a change or document. The model assigns IDs, never paths or line numbers.
 package outline
 
 import (
@@ -86,6 +86,8 @@ func appendSpan(parts []span, part span) []span {
 type Detail struct {
 	Path       string `json:"path"`
 	Files      int    `json:"files"`
+	Reading    bool   `json:"reading,omitempty"`
+	Lines      int    `json:"lines,omitempty"`
 	Old        int    `json:"old"`
 	New        int    `json:"new"`
 	Added      int    `json:"added"`
@@ -93,6 +95,28 @@ type Detail struct {
 	Incomplete bool   `json:"incomplete"`
 	Partial    bool   `json:"partial"`
 	Expandable bool   `json:"expandable"`
+}
+
+func (d *Detail) addCounts(other Detail) {
+	d.Added += other.Added
+	d.Deleted += other.Deleted
+	d.Lines += other.Lines
+	d.Reading = d.Reading || other.Reading
+}
+
+// A document shares the new-side coordinate for navigation, but a physical
+// line is counted once as source text, never as an addition.
+func (d *Detail) countLine(line review.Change) (byte, int) {
+	prefix, number, count := byte('+'), line.New, &d.Added
+	if d.Reading {
+		prefix, count = 'L', &d.Lines
+	} else if line.Old > 0 {
+		prefix, number, count = '-', line.Old, &d.Deleted
+	}
+	if !line.Continued {
+		*count++
+	}
+	return prefix, number
 }
 
 type candidate struct {
@@ -135,8 +159,7 @@ func (p Plan) Combine(ids []int) (Scope, Detail) {
 			scope.Files = append(scope.Files, c.scope.Files...)
 		}
 		scope.spans = append(scope.spans, c.scope.spans...)
-		d.Added += c.detail.Added
-		d.Deleted += c.detail.Deleted
+		d.addCounts(c.detail)
 		d.Partial = d.Partial || c.detail.Partial
 		d.Incomplete = d.Incomplete || c.detail.Incomplete
 		d.Expandable = d.Expandable || c.detail.Expandable
@@ -187,6 +210,14 @@ func (c *candidate) limitSample() {
 // Prepare scans only representatives for a broad file list. Once a single
 // file is opened, its changes are streamed into a bounded set of candidates.
 func Prepare(ctx context.Context, r *review.Repo, mode string, scope Scope) (Plan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A broad group can disclose names even for files that are never
+	// sampled. Keep credential stores out of its path range and labels.
+	if slices.ContainsFunc(scope.Files, sensitive) {
+		scope.Files = slices.DeleteFunc(slices.Clone(scope.Files), sensitive)
+	}
 	if len(scope.Files) == 0 {
 		return nil, ErrEmpty
 	}
@@ -211,6 +242,10 @@ func Prepare(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pla
 	return out, nil
 }
 
+func sensitive(f review.File) bool {
+	return SensitivePath(f.Path) || SensitivePath(f.OldPath)
+}
+
 // Prefer the most changed file. Invalid text may be detectable only at EOF.
 // Avoid scanning a whole directory on repeated failures, and leave untried
 // paths available for a narrower review without claiming to have read them.
@@ -219,7 +254,7 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 	for attempt := 0; attempt < maxProbes; attempt++ {
 		rep := 0
 		for j, f := range files {
-			if f.Added+f.Deleted > files[rep].Added+files[rep].Deleted {
+			if f.Added+f.Deleted+f.Lines > files[rep].Added+files[rep].Deleted+files[rep].Lines {
 				rep = j
 			}
 		}
@@ -243,7 +278,7 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 			c = join(c, part)
 		}
 		c.limitSample()
-		f.Added, f.Deleted = c.detail.Added, c.detail.Deleted
+		f.Added, f.Deleted, f.Lines = c.detail.Added, c.detail.Deleted, c.detail.Lines
 		c.label = fileLabel(f)
 		break
 	}
@@ -252,6 +287,9 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 		return c, nil
 	}
 	description := "Metadata only. No code sampled."
+	if files[0].Reading {
+		description = "Metadata only. No text sampled."
+	}
 	if c.label != "" {
 		description = "Sample: " + c.label
 	}
@@ -262,8 +300,7 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 			continue
 		}
 		c.detail.Incomplete = c.detail.Incomplete || !other.HasStats()
-		c.detail.Added += other.Added
-		c.detail.Deleted += other.Deleted
+		c.detail.addCounts(Detail{Reading: other.Reading, Lines: other.Lines, Added: other.Added, Deleted: other.Deleted})
 	}
 	c.detail.Path, c.detail.Files = files[0].Path, len(files)
 	c.detail.Old, c.detail.New = 0, 0
@@ -272,6 +309,12 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 }
 
 func fileLabel(f review.File) string {
+	if f.Reading {
+		if f.Lines == 0 {
+			return "Document " + f.Path + " (empty document)"
+		}
+		return fmt.Sprintf("Document %s · lines 1–%d", f.Path, f.Lines)
+	}
 	label := f.Path
 	if f.OldPath != "" {
 		label = f.OldPath + " → " + f.Path
@@ -283,9 +326,20 @@ func fileLabel(f review.File) string {
 func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forModel bool, visit func(int, review.Change) error) error {
 	f := s.Files[0]
 	idx, region := 0, 0
-	var previous string
-	var hidden bool
+	var previous, section string
+	var hidden, privateOld, privateNew bool
 	err := r.WalkChanges(ctx, mode, f, func(line review.Change) error {
+		// Carry the section into a nested scope or page that starts after
+		// its heading. Only Hunk marks the actual boundary.
+		if f.Reading {
+			if line.Hunk {
+				section = line.Header
+				if forModel {
+					section = truncate(Redact(section), maxLabel)
+				}
+			}
+			line.Header = section
+		}
 		// A credential assignment may span several 4096-byte fragments.
 		// Track it even before the requested span. Ordinary lines do not
 		// need this additional check, and the local viewer stays verbatim.
@@ -298,6 +352,17 @@ func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forM
 				line.Text, hidden = redactContinuation(previous, line.Text)
 			}
 			previous = line.Text
+			private := &privateNew
+			if line.Old > 0 {
+				private = &privateOld
+			}
+			line.Text = maskPrivate(line.Text, private)
+			if *private && line.Header != "" {
+				line.Header = redacted
+				if f.Reading && line.Hunk {
+					section = redacted
+				}
+			}
 		}
 		n := idx
 		idx++
@@ -365,24 +430,15 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 		}
 		if text.Len() == 0 {
 			block.scope = Scope{Files: scope.Files, spans: []span{{start: index}}}
-			block.detail = Detail{Path: f.Path, Files: 1, Old: line.Old, New: line.New}
-			if line.Header != "" {
+			block.detail = Detail{Path: f.Path, Files: 1, Reading: f.Reading, Old: line.Old, New: line.New}
+			if line.Header != "" && (!f.Reading || line.Header != line.Text) {
 				text.WriteString(line.Header)
 				text.WriteByte('\n')
 			}
 		}
 		block.scope.spans[0].record(index, line)
-		if line.Old > 0 {
-			if !line.Continued {
-				block.detail.Deleted++
-			}
-			fmt.Fprintf(&text, "-%d ", line.Old)
-		} else {
-			if !line.Continued {
-				block.detail.Added++
-			}
-			fmt.Fprintf(&text, "+%d ", line.New)
-		}
+		prefix, number := block.detail.countLine(line)
+		fmt.Fprintf(&text, "%c%d ", prefix, number)
 		if line.Continued {
 			text.WriteString("…")
 		}
@@ -398,11 +454,15 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 		if len(scope.spans) > 0 {
 			return nil, review.ErrStale
 		}
-		return Plan{{scope: scope, label: fileLabel(f), detail: Detail{Path: f.Path, Files: 1, Partial: true}}}, nil
+		return Plan{{scope: scope, label: fileLabel(f), detail: Detail{Path: f.Path, Files: 1, Reading: f.Reading, Partial: !f.Reading}}}, nil
 	}
 	for i := range p {
 		d := &p[i].detail
-		p[i].label = fmt.Sprintf("%s %s · part %d/%d · +%d -%d", f.Status, f.Path, i+1, len(p), d.Added, d.Deleted)
+		if f.Reading {
+			p[i].label = fmt.Sprintf("Document %s · part %d/%d · L%d", f.Path, i+1, len(p), d.New)
+		} else {
+			p[i].label = fmt.Sprintf("%s %s · part %d/%d · +%d -%d", f.Status, f.Path, i+1, len(p), d.Added, d.Deleted)
+		}
 		if len(p) > 1 {
 			p[i].limitSample()
 		}
@@ -414,8 +474,7 @@ func join(a, b candidate) candidate {
 	for _, sp := range b.scope.spans {
 		a.scope.spans = appendSpan(a.scope.spans, sp)
 	}
-	a.detail.Added += b.detail.Added
-	a.detail.Deleted += b.detail.Deleted
+	a.detail.addCounts(b.detail)
 	a.detail.Expandable = true
 	if a.tail == "" && b.tail == "" && len(a.evidence)+len(b.evidence) <= sampleBytes {
 		a.evidence += b.evidence

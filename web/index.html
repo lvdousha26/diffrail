@@ -9,11 +9,15 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="summary.css">
   <link rel="stylesheet" href="commits.css">
+  <link rel="stylesheet" href="reading.css">
+  <link rel="stylesheet" href="sources.css">
   <script src="app.mjs" type="module"></script>
 </head>
 <body>
   <header id="top">
     <div class="brand"><img width="26" height="26" src="mark.svg" alt=""><b>Diffrail</b></div>
+    <button id="open-source" class="square" data-icon="folder" data-tip="Open source"></button>
+    <button id="return-source" class="square" data-icon="left" data-tip="Return to original workspace" hidden></button>
     <i class="divider"></i>
     <div class="repo"><i data-icon="repo"></i><b id="repo"></b></div>
     <div class="branch"><i data-icon="branch"></i><span id="branch"></span></div>
@@ -43,9 +47,11 @@
       <button id="ai-settings"><i data-icon="outline"></i><span data-t="AI settings"></span><i data-icon="right"></i></button>
     </div>
   </header>
+  <section id="home" hidden></section>
   <section id="workspace">
     <aside id="rail">
       <div class="rail-head">
+        <b id="source-label" hidden></b>
         <div class="select-mode">
           <select id="mode" data-tip="Compare">
             <option value="all" data-t="All changes"></option>
@@ -59,6 +65,7 @@
         <span class="stats" id="totals"></span>
         <button id="close-rail" class="square" data-icon="close" data-tip="Close"></button>
       </div>
+      <div id="source-skipped" hidden></div>
       <div id="filters">
         <label class="search">
           <i data-icon="search"></i>
@@ -202,6 +209,39 @@
       </div>
     </aside>
   </section>
+  <dialog id="source-dialog" aria-labelledby="source-title">
+    <section id="source-panel">
+      <div class="dialog-head">
+        <b id="source-title" data-t="Open source"></b>
+        <button id="cancel-source" class="square" data-icon="close" data-tip="Close"></button>
+      </div>
+      <div id="source-tabs" class="switch">
+        <button data-kind="file" aria-pressed="true"><i data-icon="file"></i><span data-t="File"></span></button>
+        <button data-kind="folder" aria-pressed="false"><i data-icon="folder"></i><span data-t="Folder"></span></button>
+        <button data-kind="pr" aria-pressed="false"><i data-icon="pull"></i><span>GitHub PR</span></button>
+      </div>
+      <div id="local-source">
+        <section id="choose-files">
+          <button id="choose-first" class="choose"><b></b><span></span></button>
+          <button id="choose-second" class="choose" hidden><b></b><span></span></button>
+        </section>
+        <input type="file" id="source-file" hidden>
+        <input type="file" id="source-folder" webkitdirectory multiple hidden>
+        <label id="compare-option"><input id="source-compare" type="checkbox"><span data-t="Compare two versions"></span></label>
+      </div>
+      <div id="pull-source" hidden>
+        <label for="pr-url" data-t="Public pull request"></label>
+        <input id="pr-url" type="url" maxlength="4096" placeholder="https://github.com/owner/repo/pull/123" autocomplete="off" spellcheck="false">
+        <p data-t="Only GitHub is contacted. For private reviews, open a local .diff or .patch."></p>
+      </div>
+      <div id="open-error" role="alert" hidden></div>
+      <div class="source-actions">
+        <p><i data-icon="lock"></i><span data-t="Read only · Summaries are opt-in"></span></p>
+        <button class="solid" id="load-source" data-t="Open"></button>
+      </div>
+      <p id="source-cli" data-t="For live Git review, start Diffrail in a working tree or drop a repository on the executable."></p>
+    </section>
+  </dialog>
   <dialog id="help" aria-labelledby="help-title">
     <div class="dialog-head">
       <b id="help-title" data-t="Keyboard shortcuts"></b>

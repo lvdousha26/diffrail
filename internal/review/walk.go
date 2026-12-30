@@ -37,17 +37,28 @@ func (r *Repo) WalkChanges(ctx context.Context, mode string, file File, visit fu
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validatePatch(mode, file); err != nil {
+	if err := r.validatePatch(mode, file); err != nil {
 		return err
 	}
 	if visit == nil {
 		return errors.New("missing change visitor")
 	}
-	if file.scanMode != mode || mode != "staged" && !r.Current(file) {
+	if file.scanMode != mode || r.static == nil && mode != "staged" && !r.Current(file) {
 		return ErrStale
 	}
 	if !file.CanSummarize() {
 		return ErrNotText
+	}
+	if r.static != nil {
+		for _, line := range r.static.data[file.staticIndex-1].changes {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := visit(line); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
 	}
 	emit := func(c Change) error {
 		if !utf8.ValidString(c.Text) || strings.IndexByte(c.Text, 0) >= 0 {
@@ -285,14 +296,18 @@ func fragmentLength(data []byte, atEOF bool) int {
 		return i + 1
 	}
 	if len(data) > fragmentSize+1 || atEOF && len(data) > fragmentSize {
-		n := fragmentSize
-		for n > fragmentSize-utf8.UTFMax+1 && !utf8.RuneStart(data[n]) {
-			n--
-		}
-		return n
+		return fragmentBoundary(data)
 	}
 	if atEOF {
 		return len(data)
 	}
 	return 0
+}
+
+func fragmentBoundary[T []byte | string](data T) int {
+	n := fragmentSize
+	for n > fragmentSize-utf8.UTFMax+1 && !utf8.RuneStart(data[n]) {
+		n--
+	}
+	return n
 }

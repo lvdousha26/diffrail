@@ -47,7 +47,7 @@ const (
 var (
 	privateBlock = regexp.MustCompile(`(?s)-----BEGIN ` + keyType + `.*?(?:-----END ` + keyType + `|\z)`)
 	orphanEnd    = regexp.MustCompile(`(?s)^.*-----END ` + keyType)
-	encodedLine  = regexp.MustCompile(`(?m)^((?:[+-]\d* *)?[ \t]*…?)[A-Za-z0-9+/]{60,}={0,2}\r?$`)
+	encodedLine  = regexp.MustCompile(`(?m)^((?:(?:[+-]\d*|L\d+ ) *)?[ \t]*…?)[A-Za-z0-9+/]{60,}={0,2}\r?$`)
 	userInfo     = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s?"']+@`)
 	authHeader   = regexp.MustCompile(`(?i)(\b(?:bearer|authorization["']?[ \t]*:[ \t]*["']?basic)[ \t]+)[\w.~+/=-]+`)
 	prefixedKey  = regexp.MustCompile(
@@ -82,6 +82,23 @@ func Redact(text string) string {
 		}
 		return prefix + redacted
 	})
+}
+
+// Keep a placeholder per affected record even if a key crosses a block
+// boundary. Do this before filtering by scope so a nested request cannot
+// accidentally expose the middle of a key. Ordinary text is redacted later.
+func maskPrivate(text string, private *bool) string {
+	if strings.Contains(text, "PRIVATE KEY") {
+		start, end := privateBlock.MatchString(text), orphanEnd.MatchString(text)
+		if start || end {
+			*private = start && !end
+			return Redact(text)
+		}
+	}
+	if *private {
+		return redacted
+	}
+	return text
 }
 
 // A field name, token prefix or value can straddle two adjacent records.

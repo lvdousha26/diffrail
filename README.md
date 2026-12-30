@@ -1,8 +1,8 @@
 # Diffrail
 
-[English](README.en.md) · [下载 Windows x64 单文件版](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail.exe) · [版本与校验值](https://github.com/lvdousha26/diffrail/releases/latest)
+[English](README.en.md) · [Windows x64 单文件](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail.exe) · [便携包与 DSH 插件](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail-windows-amd64.zip) · [版本与校验值](https://github.com/lvdousha26/diffrail/releases/latest)
 
-在 AI 编程助手改代码时，留一个窗口看 Git 差异。改动太多时，可以先看几个主题，了解哪块改了什么、会影响谁，再点进原文核对。
+在编程助手改代码时，用本机浏览器跟踪 Git 差异。先看几个主题，了解哪块改了什么、会影响谁，再点进原文核对。也能读公开 PR、项目、文档和论文。
 
 ![Diffrail 并排查看代码，右侧四个主题分别说明具体改动和影响](docs/summary-zh.png)
 
@@ -10,7 +10,7 @@
 
 ## 开始使用
 
-Windows 上需要能在终端运行 `git`，以及支持现代网页功能的浏览器。下载 `diffrail.exe` 后，把 Git 项目文件夹拖到它的图标上，或在 PowerShell 里指定项目路径。
+下载 `diffrail.exe`，把项目文件夹或文档拖到它的图标上，或在 PowerShell 里指定项目路径。需要现代浏览器。实时查看 Git 仓库时，终端中还需能运行 `git`。
 
 ```powershell
 .\diffrail.exe "D:\code\my-project"
@@ -21,15 +21,52 @@ Windows 上需要能在终端运行 `git`，以及支持现代网页功能的浏
 | 启动选项 | 作用 |
 | --- | --- |
 | `--read-only` | 在服务端禁用文件编辑 |
+| `--project` | 直接阅读目录中的现有内容，忽略 Git 历史 |
 | `--no-open` | 只打印本地地址，手动选择浏览器 |
 | `--port 7820` | 指定本机端口，默认自动选择空闲端口 |
 | `--version` | 查看版本号 |
 
-所有选项都放在路径之前。运行便携版无需安装 Go、Node.js 或浏览器插件。
+所有选项都放在路径之前。独立运行无需安装 Go、Node.js 或浏览器插件。
+
+## 打开其他内容
+
+点左上角文件夹图标，选择文件、文件夹或粘贴公开 GitHub PR 链接。在 Git 仓库外双击程序也能看到选择页。勾选**比较两个版本**后，依次选旧版和新版。导入只读，左上角返回键可回到原工作区。
+
+打开后先显示原文或差异。要了解模块职责、论文论点或修改影响，点右上角的**按主题查看**，配置模型并主动生成。
+
+| 要看的内容 | 命令行示例 | 查看方式 |
+| --- | --- | --- |
+| 公开 PR | `diffrail https://github.com/octocat/Hello-World/pull/6` | 匿名读取 GitHub 的差异并核对文件和增删行数 |
+| 本地补丁 | `diffrail changes.patch` | 读取以 `.diff` 或 `.patch` 保存的统一差异或单提交 `git format-patch` 补丁，不应用补丁 |
+| 无历史项目 | `diffrail --project .` | 按文件和代码结构解释模块职责与依赖 |
+| 两个目录 | `diffrail old new` | 按相对路径配对，显示有差异的文件 |
+| 文档或论文 | `diffrail paper.pdf` | 按标题、章节、页和内容分块，区分主张、证据和局限 |
+| 两个版本 | `diffrail draft.docx final.docx` | 对比提取出的文本，查看论点、依据或措辞的变化 |
+
+![单篇示例文档的阅读提纲，悬停主题时定位到结果段落](docs/reading-zh.png)
+
+图中论文内容和模型回复均为演示数据。单份内容没有修订历史，阅读界面保留原文行号。单文档默认收起文件栏，按 `B` 可展开。
+
+- 支持 UTF-8 文本、源码、Markdown、LaTeX、DOCX 正文和文字型 PDF。LaTeX 显示源码。PDF 需要本机可运行 Poppler 的 `pdftotext`，可用 `pdftotext -v` 检查。保留分页，双栏、公式、图片或扫描件可能无法完整提取。没有 OCR。
+- 公开 PR 受 GitHub 匿名限流和差异大小限制。超过 16 MiB 或统计不一致时会报错。私有 PR 或超出接口限制时，可以在本机导出完整统一补丁后打开。
+- 目录导入会过滤常见凭据、依赖、构建目录和二进制文件。它有独立的过滤规则，可能包含 `.gitignore` 忽略的其他文件。请检查文件清单和跳过数。比较时遇到无法提取的文件，会跳过对应的一对。
+- 每侧输入和生成的差异各限 32 MiB。合并后最多 1 万个文件路径，生成的差异或单个文本最多约 50 万行。浏览器导入的内容仅保留在本机内存，同一进程最多同时保留 4 个已打开的导入视图，2 小时无访问后释放。修改原文件后重新打开即可读取新版本。
+
+## DeepSeek Harness 插件
+
+解压 [Windows 便携包](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail-windows-amd64.zip)，从解压目录运行以下命令。
+
+```powershell
+$plugin = (Resolve-Path -LiteralPath '.\plugins\dsh').Path
+dsh plugin --profile web add $plugin
+dsh --profile web
+```
+
+在本机 DSH Web 打开工作区会话，点右侧文件栏的 Diffrail 图标。默认只读，菜单可另开编辑窗口或停止。插件只负责启动本机查看器，不继承模型密钥。已验证 DSH `0.4.0-rc.2`，详见[安装、使用和卸载](plugins/dsh/README.md)。
 
 ## 先看大改动
 
-点击右上角的列表图标（按主题查看改动），填写兼容 OpenAI Chat Completions 的接口地址、模型名和自己的 API Key。模型需支持 JSON 模式。地址可填服务商提供的基础地址，例如 `https://api.openai.com/v1`，也可填完整的 `/chat/completions` 端点。本机回环服务允许 HTTP 和空密钥，远程服务需要 HTTPS 和密钥。
+点击右上角的列表图标（按主题查看），填写兼容 OpenAI Chat Completions 的接口地址、模型名和自己的 API Key。模型需支持 JSON 模式。地址可填服务商提供的基础地址，例如 `https://api.openai.com/v1`，也可填完整的 `/chat/completions` 端点。本机回环服务允许 HTTP 和空密钥，远程服务需要 HTTPS 和密钥。
 
 选择**当前文件**或当前比较范围内的**全部改动**。全部改动包含被筛选或已读状态隐藏的文件。每个主题用标题说明改动，下一句话解释影响。通常显示 2–4 个主题，只有一块时显示一个。
 
@@ -45,7 +82,7 @@ Windows 上需要能在终端运行 `git`，以及支持现代网页功能的浏
 
 **更新变化**。写草稿时暂停总结。保存或发现外部写入后，相关文件的主题标为待更新，其他分支仍可读。默认点击**更新变化**才更新。逐块模式复用未变块和完整子树，快速模式复用模型输入相同的分组。可选**自动更新**会在面板可见且改动稳定约 3 秒后发送新内容，可能产生费用。手动关闭面板会关掉自动更新。比较始终跟随最新 HEAD，分支向前提交后会提示上次改动中涉及的文件。提示按两次提交之间的净变化计算，历史查询超时会跳过提示。
 
-**隐私**。生成时，选定范围内的文件名、增删行、部分函数上下文和统计信息会发送到配置的服务。逐块模式会发送全部符合条件的改动。程序跳过常见凭据路径和已识别的二进制文件，并尝试遮盖常见密钥。过滤可能漏检，请先检查内容并确认服务可信。API Key 和缓存仅留在本机会话内存中，密钥仅发给选定服务。清除密钥、重载页面、闲置 30 分钟或退出进程会结束会话。切换界面语言会重载页面，后续总结使用新语言。
+**隐私**。生成时，选定范围内的文件名、原文或差异片段、上下文和统计信息会发送到配置的服务。逐块模式会发送全部符合条件的内容，可能包括论文全文或整份项目源码。程序跳过常见凭据路径和已识别的二进制文件，并尝试遮盖常见密钥。过滤可能漏检，请先检查内容并确认服务可信。API Key 和缓存仅留在本机会话内存中，密钥仅发给选定服务。清除密钥、重载页面、闲置 30 分钟或退出进程会结束会话。切换界面语言会重载页面，后续总结使用新语言。
 
 ## 逐个审阅改动
 
@@ -75,16 +112,17 @@ Windows 上需要能在终端运行 `git`，以及支持现代网页功能的浏
 需要 Go 1.25.1 或更新版本以及 Git。前端直接嵌入可执行文件，无需单独打包。
 
 ```sh
-go build -trimpath -buildvcs=false -ldflags="-s -w" -o diffrail.exe .
+go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/diffrail.exe .
 go test ./...
 go vet ./...
 ```
 
-在 Linux 或 macOS 上可将输出名称改成 `diffrail`。前端测试需要 Node.js，端到端测试另需 Playwright 和 Chromium。摘要测试使用本地模拟接口和临时 Git 仓库，无需真实密钥。
+在 Linux 或 macOS 上将输出名称改成 `dist/diffrail`。前端测试需要 Node.js，端到端测试另需 Playwright 和 Chromium。摘要测试使用本地模拟接口和临时 Git 仓库，无需真实密钥。
 
 ```sh
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
+node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
 ```
 
 [MIT 许可证](LICENSE)

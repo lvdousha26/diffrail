@@ -12,18 +12,21 @@ const pageSize = 64
 var ErrPage = errors.New("invalid source page")
 
 type Page struct {
-	Path        string `json:"path"`
-	OldPath     string `json:"oldPath"`
-	Status      string `json:"status"`
-	Files       int    `json:"files"`
-	Pages       int    `json:"pages"`
-	Total       int    `json:"total"`
-	Unavailable bool   `json:"unavailable,omitempty"`
-	Lines       []Line `json:"lines"`
+	Path          string `json:"path"`
+	OldPath       string `json:"oldPath"`
+	Status        string `json:"status"`
+	Reading       bool   `json:"reading,omitempty"`
+	PhysicalLines int    `json:"physicalLines,omitempty"`
+	Files         int    `json:"files"`
+	Pages         int    `json:"pages"`
+	Total         int    `json:"total"`
+	Unavailable   bool   `json:"unavailable,omitempty"`
+	Lines         []Line `json:"lines"`
 }
 
 type Line struct {
 	Hunk      bool   `json:"hunk,omitempty"`
+	Header    string `json:"header,omitempty"`
 	Old       int    `json:"old"`
 	New       int    `json:"new"`
 	Text      string `json:"text"`
@@ -39,22 +42,32 @@ func Source(ctx context.Context, r *review.Repo, mode string, scope Scope, file,
 		return Page{}, ErrPage
 	}
 	f := scope.Files[file]
-	p := Page{Path: f.Path, OldPath: f.OldPath, Status: f.Status, Files: len(scope.Files), Lines: []Line{}}
+	p := Page{Path: f.Path, OldPath: f.OldPath, Status: f.Status, Reading: f.Reading, Files: len(scope.Files), Lines: []Line{}}
 	scope.Files = scope.Files[file : file+1]
+	previous := 0
 	err := walkRecords(ctx, r, mode, scope, false, func(_ int, line review.Change) error {
+		if f.Reading && line.New != previous {
+			p.PhysicalLines++
+		}
 		if p.Total/pageSize == page {
+			header := ""
+			if f.Reading && (line.Hunk || len(p.Lines) == 0 || line.New > previous+1) {
+				header = line.Header
+			}
 			p.Lines = append(p.Lines, Line{
-				Hunk: line.Hunk, Old: line.Old, New: line.New, Text: line.Text,
+				Hunk: line.Hunk, Header: header, Old: line.Old, New: line.New, Text: line.Text,
 				Continued: line.Continued, CRLF: line.CRLF, NoNewline: line.NoNewline,
 			})
 		}
 		p.Total++
+		previous = line.New
 		return nil
 	})
 	if errors.Is(err, review.ErrNotText) && p.Files > 1 && page == 0 {
 		// The representative scan may only discover a non-text sibling
 		// when its page is opened. Discard the whole prefix, keep navigation.
 		p.Unavailable, p.Lines, p.Total, p.Pages = true, []Line{}, 0, 1
+		p.PhysicalLines = 0
 		return p, nil
 	}
 	if err != nil {

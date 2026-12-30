@@ -41,17 +41,17 @@ async function localURL(server) {
   }
 }
 
-async function runBrowser(fixture, review) {
+async function runBrowser(fixture, review, { git = true, args = dir => [dir], locale = 'en-US' } = {}) {
   const temp = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(temp, 'diffrail-browser-'));
   let browser, server, closed;
   try {
-    const data = fixture(dir, initRepo(dir));
-    server = spawn(exe, ['--no-open', dir], { windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    const data = fixture(dir, git ? initRepo(dir) : undefined);
+    server = spawn(exe, ['--no-open', ...args(dir, data)], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
     closed = new Promise(resolve => server.once('close', resolve));
     const url = await localURL(server);
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
+    const page = await browser.newPage({ locale, serviceWorkers: 'block' });
     const problems = [];
     const origin = new URL(url).origin;
     page.on('pageerror', error => problems.push(error.message));
@@ -77,7 +77,7 @@ async function runBrowser(fixture, review) {
   }
 }
 
-async function runModelBrowser(fixture, reply, review) {
+async function runModelBrowser(fixture, reply, review, options) {
   const calls = [];
   const key = randomUUID();
   const mock = { calls, key };
@@ -144,7 +144,7 @@ async function runModelBrowser(fixture, reply, review) {
       };
       await review(page, data, mock);
       checkCalls();
-    });
+    }, options);
   } finally {
     server.close();
     server.closeAllConnections();

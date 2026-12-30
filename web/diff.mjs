@@ -2,6 +2,39 @@ const layouts = new WeakMap();
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const maxMatrix = 16_384;
 
+// Virtualized reading starts with one row per physical line. Only visible
+// rows need measuring. Their offsets can change when a paragraph wraps.
+export class ReadingOffsets {
+  constructor(count, height) {
+    this.offsets = new Uint32Array(count + 1);
+    for (let i = 1; i <= count; i++) this.offsets[i] = i * height;
+  }
+
+  at(index) {
+    return this.offsets[index];
+  }
+
+  rowAt(y) {
+    let low = 0, high = this.offsets.length - 1;
+    while (low + 1 < high) {
+      const mid = (low + high) >> 1;
+      if (this.offsets[mid] <= y) low = mid;
+      else high = mid;
+    }
+    return low;
+  }
+
+  measure(start, heights) {
+    const end = start + heights.length;
+    const before = this.offsets[end];
+    for (let i = start; i < end; i++) this.offsets[i + 1] = this.offsets[i] + heights[i - start];
+    const delta = this.offsets[end] - before;
+    if (delta) {
+      for (let i = end + 1; i < this.offsets.length; i++) this.offsets[i] += delta;
+    }
+  }
+}
+
 export function parsePatch(patch) {
   const hunks = [];
   let hunk, old, next, oldLeft, newLeft;

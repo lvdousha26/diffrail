@@ -114,7 +114,7 @@ export class FullReview {
       paused: tr('已停止，可从上次进度继续', 'Stopped · progress saved'),
       error: p?.total && p.covered === p.total ? tr('合并失败', 'Could not combine topics') :
         tr('本批未完成', 'Batch incomplete'),
-      empty: t('no eligible changes'),
+      empty: tr('没有可总结的文本，已跳过敏感或无法读取的文件。', 'No text to summarize. Sensitive or unreadable files are skipped.'),
     };
     $('full-stage').textContent = titles[stage] || '';
     $('full-details').hidden = scanning || stage === 'empty';

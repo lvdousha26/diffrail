@@ -33,6 +33,7 @@ type app struct {
 	readOnly bool
 	views    map[string]*view
 	sessions summarySessions
+	routes   *http.ServeMux
 }
 
 // Each comparison keeps its own immutable snapshot. Only paths from that
@@ -85,11 +86,12 @@ func (v *view) commits(ctx context.Context, repo *review.Repo, next review.Snaps
 	return commitNotice{Previous: v.head, Committed: changed}
 }
 
-func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handler {
-	a := &app{repo: repo, readOnly: readOnly, views: map[string]*view{
-		"all": {}, "staged": {}, "unstaged": {},
-	}}
+func newApp(repo *review.Repo, readOnly bool) *app {
 	mux := http.NewServeMux()
+	a := &app{repo: repo, readOnly: readOnly || repo.Kind != "", routes: mux, views: map[string]*view{"all": {}}}
+	if repo.Kind == "" {
+		a.views["staged"], a.views["unstaged"] = &view{}, &view{}
+	}
 	mux.HandleFunc("GET /{$}", asset)
 	mux.HandleFunc("GET /{asset}", asset)
 	mux.HandleFunc("GET /api/files", a.files)
@@ -103,7 +105,11 @@ func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handl
 	mux.HandleFunc("POST /api/ai/summarize", a.summary)
 	mux.HandleFunc("POST /api/ai/source", a.summary)
 	mux.HandleFunc("POST /api/ai/forget", a.summary)
+	return a
+}
 
+func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handler {
+	sources := newSources(newApp(repo, readOnly))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -124,7 +130,7 @@ func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handl
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 		defer cancel()
-		mux.ServeHTTP(w, r.WithContext(ctx))
+		sources.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -187,12 +193,16 @@ func (v *view) refresh(ctx context.Context, a *app, mode string, force bool) (st
 		return v.tag, v.body, nil
 	}
 	notice := v.commits(ctx, a.repo, snapshot)
+	name := a.repo.Dir
+	if a.repo.Kind == "" {
+		name = filepath.Base(name)
+	}
 	body, err := json.Marshal(struct {
 		review.Snapshot
 		commitNotice
 		Name     string `json:"name"`
 		ReadOnly bool   `json:"readOnly"`
-	}{snapshot, notice, filepath.Base(a.repo.Dir), a.readOnly})
+	}{snapshot, notice, name, a.readOnly})
 	if err != nil {
 		return "", nil, err
 	}
@@ -228,13 +238,23 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, limit int64, dst any)
 		fail(w, http.StatusUnsupportedMediaType, "expected JSON")
 		return false
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(dst) != nil || decoder.Decode(new(any)) != io.EOF {
+	if readJSON(http.MaxBytesReader(w, r.Body, limit), dst) != nil {
 		fail(w, http.StatusBadRequest, "invalid JSON request")
 		return false
 	}
 	return true
+}
+
+func readJSON(body io.Reader, dst any) error {
+	decoder := json.NewDecoder(body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errors.New("unexpected data after JSON")
+	}
+	return nil
 }
 
 func (a *app) file(w http.ResponseWriter, r *http.Request) {

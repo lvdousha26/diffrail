@@ -94,6 +94,12 @@ func (r *Repo) status(ctx context.Context) (status, error) {
 
 // Probe only runs status and stats the changed paths.
 func (r *Repo) Probe(ctx context.Context) (string, error) {
+	if r.static != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return r.static.probe, nil
+	}
 	s, err := r.status(ctx)
 	return s.probe, err
 }
@@ -224,8 +230,17 @@ func (r *Repo) Scan(ctx context.Context, mode string) (Snapshot, error) {
 // successful probe for this mode, or an empty string to force a full scan.
 // If unchanged, the returned snapshot is the zero value.
 func (r *Repo) Refresh(ctx context.Context, mode, previousProbe string) (Snapshot, string, error) {
-	if !validMode(mode) {
+	if !r.validMode(mode) {
 		return Snapshot{}, "", errors.New("invalid diff mode")
+	}
+	if r.static != nil {
+		probe, err := r.Probe(ctx)
+		if err != nil || probe == previousProbe {
+			return Snapshot{}, probe, err
+		}
+		s := r.static.Snapshot
+		s.Files = slices.Clone(s.Files)
+		return s, probe, nil
 	}
 	s, err := r.status(ctx)
 	if err != nil {

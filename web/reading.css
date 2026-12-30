@@ -1,0 +1,35 @@
+/* Imported diffs preserve their original context. A single document has
+   physical line numbers but no second revision or diff markers. */
+.static-source #options label:has(#context), .static-source #edit,
+.static-source #hints > span:has([data-t="Edit"]), .reading #layout,
+.reading .hunk-nav, .reading .hunk-nav + .divider,
+.reading #hints > span:has([data-t="Hunks"]), .reading .topic-meta .stats { display: none }
+
+.reading .rows { margin-block: 10px 22px }
+.reading .cell.read-line, .reading .source-line.read-line {
+  grid-template-columns: var(--gutter, 8ch) minmax(0, 1fr);
+  min-height: var(--row); color: var(--ink);
+}
+.reading .read-line .ln {
+  color: var(--faint); padding-right: 11px; border-right: 0;
+  font: 11.5px/var(--row) var(--mono);
+}
+.reading .read-line code { padding-inline: 8px 17px }
+.reading #patch .read-line.linked { background: var(--tint) }
+.reading #patch .read-line:is(.linked,.pointed) .ln { color: var(--accent); font-weight: 600 }
+.reading #patch .read-line.pointed:not(.linked) { background: var(--hunk) }
+.reading .rows.prose.wrap {
+  max-width: 880px; margin-inline: auto; font: 15px/27px var(--sans);
+  --gutter: calc((var(--digits) + 3) * .85ch);
+}
+.reading .rows.prose.wrap .ln { line-height: 27px }
+.reading .rows.prose.wrap .heading code { font-weight: 620; font-size: 16px }
+.reading .rows.prose.wrap .ink { unicode-bidi: plaintext }
+.page-break code { display: flex; align-items: center; height: var(--row); padding-right: 16px }
+.page-break code::after { content: ""; flex: 1; border-top: 1px dashed var(--border) }
+.page-number { font: 12px var(--sans); color: var(--muted); padding-right: 10px; white-space: nowrap }
+@media (max-width: 520px) {
+  .reading .read-line .ln { padding-right: 6px }
+  .reading .read-line code { padding-inline: 4px 9px }
+  .reading .rows.prose.wrap { font-size: 14px; --gutter: calc((var(--digits) + 2) * .8ch) }
+}

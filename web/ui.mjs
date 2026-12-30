@@ -7,6 +7,7 @@ export function element(tag, cls, text) {
 }
 
 const paths = {
+  pull: 'M5 8v8m14 0V9a4 4 0 0 0-4-4h-3m3-3-3 3 3 3M8 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM8 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM22 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
   outline: 'M4 5h3v3H4zM4 12h3v3H4zM11 6.5h9m-9 7h9M11 19h6',
   left: 'm15 6-6 6 6 6', first: 'M5 5v14m13-14-7 7 7 7', last: 'M19 5v14M6 5l7 7-7 7',
   repo: 'M4 18V5a3 3 0 0 1 3-3h13v20H7a3 3 0 0 1 0-6h13M8 6v6m0 7h8',
@@ -48,7 +49,35 @@ export function icon(name) {
 }
 
 const zh = {
-  'Review by topic': '按主题查看改动', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
+  'Review by topic': '按主题查看', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
+  Before: '修改前', After: '修改后', 'Browse text': '分页阅读', 'Empty file': '空文件', Text: '原文',
+  'This text exceeds 4 MiB or 100,000 lines.': '原文超过 4 MiB 或 10 万行。',
+  'Open source': '打开内容', 'Return to original workspace': '回到原工作区', Open: '打开', 'Opening…': '正在打开…',
+  'Compare two versions': '比较两个版本', File: '文件', Folder: '文件夹', Project: '项目', Document: '文档', Patch: '补丁',
+  'Comparison': '版本对比', 'No text differences': '两个版本没有文本差异', 'No readable files': '没有可读文件',
+  'Choose a file or drop it here': '选择文件或拖到这里', 'Choose a folder': '选择文件夹',
+  'Read a project without Git history': '直接阅读项目内容，无需 Git 历史',
+  'Public pull request': '公开的 GitHub PR 链接',
+  'Only GitHub is contacted. For private reviews, open a local .diff or .patch.': '仅读取 GitHub 公开内容。私有改动可打开本地 .diff 或 .patch 文件。',
+  'Read only · Summaries are opt-in': '只读打开，主动生成时才调用模型',
+  'For live Git review, start Diffrail in a working tree or drop a repository on the executable.': '在 Git 工作区启动 Diffrail，或把仓库文件夹拖到程序图标上，即可实时查看改动。',
+  'Loading text…': '正在读取原文…', 'source expired': '内容已过期，请重新打开。',
+  'invalid GitHub pull request URL': '请输入有效的 GitHub PR 链接。', 'public GitHub pull request not found': '没有找到这个公开 PR。',
+  'GitHub rate limit reached': '已达到 GitHub 匿名访问频率限制，请稍后再试或打开本地补丁。',
+  'GitHub pull request diff too large': 'PR 超出读取范围，可尝试打开本地补丁。',
+  'GitHub pull request diff incomplete': 'GitHub 返回的文件或行数不完整，请打开完整的本地补丁。',
+  'GitHub pull request has no changes': '这个 PR 没有改动。', 'GitHub unavailable': '暂时无法访问 GitHub。',
+  'select one file, one folder, or two of the same kind': '请选择一个文件或文件夹，比较时请选择两个同类来源。',
+  'invalid or duplicate source path': '路径包含不支持的字符或重名文件。',
+  'credential directories cannot be imported': '检测到凭据目录，已阻止导入。请选择其他文件夹。',
+  'expected one unified diff, found multiple commits': '暂不支持多个提交的邮件补丁，请先导出为一份统一差异。',
+  'patch exceeds 32 MiB, 10000 files or 500000 lines': '超过导入上限，每侧及生成的差异最多 32 MiB、1 万个文件或 50 万行。',
+  'invalid unified diff': '补丁格式无效或内容不完整。', 'document exceeds the 32 MiB limit': '文档超过 32 MiB。',
+  'expected UTF-8 text without NUL bytes': '请选择 UTF-8 文本或受支持的文档。', 'invalid or unsupported DOCX document': 'DOCX 文件无效或格式不支持。',
+  'PDF extraction requires pdftotext (Poppler) on PATH': '请安装 Poppler 并将 pdftotext 加入 PATH，再重新启动 Diffrail。',
+  'cannot read this PDF (invalid or encrypted)': '无法读取 PDF，文件可能已损坏或加密。',
+  'no readable text in PDF (scanned pages require OCR)': 'PDF 中没有可提取的文本，扫描件请先进行 OCR。',
+  'another source is opening': '正在打开另一个来源，请稍后再试。', 'too many open sources': '已达到同时打开的来源上限，请关闭一个导入的视图。',
   'Review method': '总结方式', 'Quick sample': '快速抽样', 'Every block': '逐块总结', 'Token budget': 'Token 预算',
   'Update changes': '更新变化', 'Review history': '审阅路径', 'Auto-update': '自动更新',
   'Browser default': '跟随浏览器', 'Estimate usage': '估算用量',
@@ -118,7 +147,17 @@ export function remember(key, value) {
 }
 const preference = readPref('lang', 'auto');
 export const language = ['zh', 'en'].includes(preference) ? preference : navigator.language.startsWith('zh') ? 'zh' : 'en';
-export const t = key => language === 'zh' ? zh[key] ?? key : key;
+const readingErrors = {
+  'no eligible changes': ['没有可总结的文本。', 'No eligible text.'],
+  'unable to read changes': ['无法读取这些内容。', 'Could not read this material.'],
+  'too many changes for full review': ['超过逐块总结上限，请缩小范围。', 'Too much text for a full review. Select a smaller scope.'],
+};
+export function t(key) {
+  if (Object.hasOwn(readingErrors, key) && document.body?.classList.contains('reading')) {
+    return readingErrors[key][language === 'zh' ? 0 : 1];
+  }
+  return language === 'zh' && Object.hasOwn(zh, key) ? zh[key] : key;
+}
 
 export function setupUI() {
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
@@ -139,6 +178,7 @@ export function setupUI() {
   ];
   for (const [combo, title] of commands) {
     const row = element('div', '', t(title));
+    row.dataset.combo = combo;
     const keys = element('span');
     keys.append(...combo.split(' ').map(s => element('kbd', '', s)));
     row.append(keys);

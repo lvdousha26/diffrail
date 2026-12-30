@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { parsePatch, splitRows } from '../web/diff.mjs';
+import { parsePatch, ReadingOffsets, splitRows } from '../web/diff.mjs';
 
 function gitPatch(paths, input) {
   const result = spawnSync('git', [
@@ -19,6 +19,24 @@ function marks(line) {
 function numbers(hunk) {
   return splitRows(hunk).map(([a, b]) => [a?.old ?? null, b?.new ?? null]);
 }
+
+test('wrapped virtual rows keep physical line positions after measuring and reflow', () => {
+  const rows = new ReadingOffsets(8, 24);
+  assert.equal(rows.rowAt(24), 1);
+  rows.measure(1, [24, 96, 48]);
+  rows.measure(5, [48, 72]);
+  rows.measure(2, [48, 24, 24, 72]);
+  const heights = [24, 24, 48, 24, 24, 72, 72, 24];
+  let y = 0;
+  for (const [n, height] of heights.entries()) {
+    assert.equal(rows.at(n), y);
+    assert.equal(rows.rowAt(y), n);
+    assert.equal(rows.rowAt(y + height - 1), n);
+    y += height;
+  }
+  assert.equal(rows.at(heights.length), y);
+  assert.equal(rows.rowAt(y), heights.length - 1);
+});
 
 test('new file from Git preserves code, CRLF blank lines and missing final newline', () => {
   const patch = gitPatch(['/dev/null', '-'], '@@ -1 +1 @@\r\n\r\n++ b/x\r\n\t末行  ');

@@ -1,0 +1,25 @@
+{
+  "name": "dsh-plugin-diffrail",
+  "version": "0.4.0",
+  "description": "Open a local DSH session's Git changes in Diffrail.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "dsh": "^0.4.0-rc.2" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "launcher.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "bin/diffrail.exe", "README.en.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-sidebar-files", "@deepseek-ai/dsh-client-locale"]
+    }
+  }
+}

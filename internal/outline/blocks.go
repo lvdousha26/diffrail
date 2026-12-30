@@ -26,29 +26,32 @@ type Block struct {
 	Key    string
 }
 
-// WalkBlocks visits every eligible hunk in source order. Split only at Git
-// record boundaries, even for a UTF-8 line spanning many records. Callers
+// WalkBlocks visits every eligible hunk or document section in source order.
+// It splits only at record boundaries, even for a long UTF-8 line. Callers
 // must discard the entire file on error, including an invalid final record.
 func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File, visit func(Block) error) error {
 	if visit == nil {
 		return errors.New("missing block visitor")
 	}
-	if SensitivePath(f.Path) || SensitivePath(f.OldPath) {
+	if sensitive(f) {
 		return review.ErrNotText
 	}
 
 	scope := Scope{Files: []review.File{f}}
-	metadata := f.Status + " " + truncate(Redact(f.Path), maxLabel)
-	if f.OldPath != "" {
+	kind := f.Status
+	if f.Reading {
+		kind = "Document"
+	}
+	metadata := kind + " " + truncate(Redact(f.Path), maxLabel)
+	if !f.Reading && f.OldPath != "" {
 		metadata += " from " + truncate(Redact(f.OldPath), maxLabel)
 	}
-	if old, next := f.Modes(); old != "" && old != next {
+	if old, next := f.Modes(); !f.Reading && old != "" && old != next {
 		metadata += " mode " + old + " → " + next
 	}
 
 	var b fullBlock
 	var header string
-	var privateOld, privateNew bool
 	flush := func(more bool) error {
 		block := b.finish(f, metadata, header, more)
 		b = fullBlock{}
@@ -56,21 +59,20 @@ func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File,
 	}
 
 	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) error {
-		private := &privateNew
-		if line.Old > 0 {
-			private = &privateOld
-		}
-		text := maskRecord(line.Text, private)
-		if b.code.Len() > 0 && (line.Hunk || b.code.Len()+len(text)+3 > fullBlockBytes) {
+		text := Redact(line.Text)
+		// A document can start with a blank line. Its scope is already
+		// nonempty even though the evidence buffer still has length zero.
+		if len(b.scope.spans) > 0 && (line.Hunk || b.code.Len()+len(text)+3 > fullBlockBytes) {
 			if err := flush(line.Continued); err != nil {
 				return err
 			}
 		}
 		if line.Hunk {
-			header = Redact(line.Header)
+			header = truncate(Redact(line.Header), maxLabel)
 		}
-		if b.code.Len() == 0 {
+		if len(b.scope.spans) == 0 {
 			b.scope = Scope{Files: scope.Files, spans: []span{{start: index}}}
+			b.detail.Reading = f.Reading
 			b.continued = line.Continued
 		}
 		b.scope.spans[0].record(index, line)
@@ -80,32 +82,20 @@ func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File,
 	if err != nil {
 		return err
 	}
-	if b.code.Len() == 0 {
+	if len(b.scope.spans) == 0 {
 		// An empty file, rename or mode-only change has a source location
 		// even though Git emitted no change records.
 		b.scope = scope
-		metadata += " (no line changes)"
+		if f.Reading {
+			metadata += " (empty document)"
+		} else {
+			metadata += " (no line changes)"
+		}
 	}
 	if err := flush(false); err != nil {
 		return err
 	}
 	return ctx.Err()
-}
-
-// Keep a placeholder per affected record even when a private key crosses
-// blocks. Separate sides prevent a removed key from hiding unrelated additions.
-func maskRecord(text string, private *bool) string {
-	if strings.Contains(text, "PRIVATE KEY") {
-		start, end := privateBlock.MatchString(text), orphanEnd.MatchString(text)
-		if start || end {
-			*private = start && !end
-			return Redact(text)
-		}
-	}
-	if *private {
-		return redacted
-	}
-	return Redact(text)
 }
 
 type fullBlock struct {
@@ -118,22 +108,14 @@ type fullBlock struct {
 }
 
 func (b *fullBlock) write(line review.Change, text string) {
-	sign := byte('+')
-	number, count := &b.detail.New, &b.detail.Added
-	if line.Old > 0 {
-		sign = '-'
-		number, count = &b.detail.Old, &b.detail.Deleted
+	first := b.detail.Old == 0 && b.detail.New == 0
+	sign, _ := b.detail.countLine(line)
+	b.detail.Old = cmp.Or(b.detail.Old, line.Old)
+	b.detail.New = cmp.Or(b.detail.New, line.New)
+	if !line.Continued && !first {
+		b.code.WriteByte('\n')
 	}
-	if *number == 0 {
-		*number = max(line.New, line.Old)
-	}
-	if !line.Continued {
-		*count++
-		if b.code.Len() != 0 {
-			b.code.WriteByte('\n')
-		}
-	}
-	if !line.Continued || b.code.Len() == 0 {
+	if !b.detail.Reading && (!line.Continued || first) {
 		b.code.WriteByte(sign)
 	}
 	b.code.WriteString(text)
@@ -150,7 +132,7 @@ func (b *fullBlock) write(line review.Change, text string) {
 
 func (b *fullBlock) finish(f review.File, metadata, header string, more bool) Block {
 	d := b.detail
-	d.Files, d.Path = 1, f.Path
+	d.Files, d.Path, d.Reading = 1, f.Path, f.Reading
 	code := b.code.String()
 	if header != "" {
 		metadata += " @ " + header
@@ -162,7 +144,7 @@ func (b *fullBlock) finish(f review.File, metadata, header string, more bool) Bl
 		metadata += " (line continues)"
 	}
 	if b.crlf > 0 {
-		lines := d.Added + d.Deleted
+		lines := d.Added + d.Deleted + d.Lines
 		if b.continued {
 			lines++
 		}
@@ -178,7 +160,10 @@ func (b *fullBlock) finish(f review.File, metadata, header string, more bool) Bl
 		}
 	}
 	if b.noLF != "" {
-		metadata += " no final newline on " + b.noLF
+		metadata += " no final newline"
+		if !f.Reading {
+			metadata += " on " + b.noLF
+		}
 	}
 
 	// Location is deliberately excluded. A new hunk above an unchanged
@@ -189,7 +174,9 @@ func (b *fullBlock) finish(f review.File, metadata, header string, more bool) Bl
 	if d.Old != 0 {
 		label += fmt.Sprintf(" -%d", d.Old)
 	}
-	if d.New != 0 {
+	if f.Reading && d.New != 0 {
+		label += fmt.Sprintf(" L%d", d.New)
+	} else if d.New != 0 {
 		label += fmt.Sprintf(" +%d", d.New)
 	}
 	return Block{Scope: b.scope, Detail: d, Item: provider.Item{Label: label, Evidence: code}, Key: hex.EncodeToString(hash.Sum(nil))}

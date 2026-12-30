@@ -3,6 +3,20 @@ import { stats } from './rail.mjs';
 
 export const tr = (zh, en) => language === 'zh' ? zh : en;
 export const fileCount = n => tr(`${n} 个文件`, `${n} file${n === 1 ? '' : 's'}`);
+function lineCount(n) {
+  const count = n.toLocaleString(language);
+  return tr(`${count} 行`, `${count} line${n === 1 ? '' : 's'}`);
+}
+
+function readingLocation(node) {
+  const ranges = node.ranges?.[0];
+  if (!ranges?.length) return lineCount(node.lines);
+  const first = ranges[0][2];
+  const last = ranges[0][3];
+  if (ranges.length > 1) return tr(`第 ${first} 行起 · 共 ${node.lines} 行`, `Line ${first} · ${lineCount(node.lines)} total`);
+  const lines = first === last ? first : `${first}–${last}`;
+  return tr(`第 ${lines} 行`, `Line${first === last ? '' : 's'} ${lines}`);
+}
 
 function action(id, glyph, label, click, disabled = false) {
   const btn = element('button', 'square');
@@ -17,7 +31,7 @@ function action(id, glyph, label, click, disabled = false) {
 
 // The model only supplies plain text. Paths, counts and source navigation
 // are derived from the local repository and never interpreted as markup.
-export function topics(tree, read, related) {
+export function topics(tree, read, related, singleDocument = false) {
   const list = element('ol', 'topics');
   tree.current.groups.forEach((node, index) => {
     const row = element('li', 'topic');
@@ -51,21 +65,24 @@ export function topics(tree, read, related) {
     const location = element('span', 'mono', node.files === 1 ? where : where.split('/').at(-1));
     const examples = paths.slice(0, 12);
     location.title = node.files === 1 ? where : examples.join('\n') + (examples.length < node.files ? '\n…' : '');
-    meta.append(location);
+    if (!singleDocument) meta.append(location);
     if (node.files > 1) {
       const total = element('span', 'multi', tr('等 ', '· ') + fileCount(node.files));
       total.title = location.title;
       meta.append(total);
     }
-    if (!node.incomplete) meta.append(stats(node.added, node.deleted));
+    if (!node.incomplete && !node.reading) meta.append(stats(node.added, node.deleted));
+    if (!node.incomplete && node.reading && node.lines) {
+      meta.append(element('span', 'line-count', singleDocument ? readingLocation(node) : lineCount(node.lines)));
+    }
     if (node.partial) {
       const sample = element('span', 'sample', tr('抽样', 'Sampled'));
-      sample.title = tr('只总结了代表片段，点原文查看完整改动。', 'Only excerpts were summarized. Open Source for the full change.');
+      sample.title = tr('仅总结了抽样片段，点原文查看完整内容。', 'Only excerpts were summarized. Open Source for the full text.');
       meta.append(sample);
     }
     const source = element('button', 'source', t('Source'));
     source.prepend(icon('code'));
-    source.title = tr('在本机查看原文，不消耗 token', 'View local changes without using tokens');
+    source.title = tr('在本机查看原文，不消耗 token', 'View source locally without using tokens');
     source.onclick = () => read(node);
     meta.append(element('span', 'spacer'), source);
     row.append(drill, meta);
@@ -83,7 +100,7 @@ export function blockPages(tree) {
   jump.min = 1;
   jump.max = pages;
   jump.value = page + 1;
-  jump.setAttribute('aria-label', tr('改动块页码', 'Block page'));
+  jump.setAttribute('aria-label', tr('分块页码', 'Block page'));
   jump.onchange = () => {
     if (jump.value && jump.checkValidity()) tree.page(Number(jump.value) - 1);
     else jump.value = page + 1;
@@ -108,7 +125,8 @@ export function sourcePage(data, file, page, go) {
   panel.append(header);
   if (data.pages > 1) {
     const bar = element('div', 'source-pages');
-    bar.append(element('span', '', tr(`${data.total} 条改动`, `${data.total} changes`)), element('div', 'spacer'),
+    const count = data.reading ? lineCount(data.physicalLines ?? data.total) : tr(`${data.total} 条改动`, `${data.total} changes`);
+    bar.append(element('span', '', count), element('div', 'spacer'),
       action('ai-first', 'first', 'First page', () => go(file, 0), !page),
       action('ai-prev-page', 'left', 'Previous page', () => go(file, page - 1), !page));
     const jump = element('input');
@@ -139,22 +157,31 @@ export function sourceLines(data) {
   const lines = element('div');
   let previous;
   for (const line of data.lines) {
-    if (previous && !line.continued && (line.hunk || (line.old && previous.old && line.old !== previous.old + 1) ||
+    if (previous && !line.continued && ((!data.reading && line.hunk) || (line.old && previous.old && line.old !== previous.old + 1) ||
       (line.new && previous.new && line.new !== previous.new + 1))) {
       lines.append(element('div', 'line-gap', '…'));
     }
-    const cell = element('div', 'source-line ' + (line.new ? 'add' : 'del'));
+    if (data.reading && line.header && line.header !== previous?.header && !line.text.includes(line.header)) {
+      lines.append(element('div', 'source-caption', line.header));
+    }
+    const kind = data.reading ? 'read-line' : line.new ? 'add' : 'del';
+    const cell = element('div', 'source-line ' + kind);
+    if (data.reading && line.text === '\f') cell.classList.add('page-break');
     cell.dataset[line.new ? 'line' : 'old'] = line.new || line.old;
     const code = element('code', '', line.text);
-    if (line.noNewline || line.crlf) {
+    if (!data.reading && (line.noNewline || line.crlf)) {
       cell.title = line.noNewline ? t('No newline at end of file') : 'CRLF';
       if (line.noNewline || !previous?.crlf) code.append(element('span', 'ending', cell.title));
     }
-    cell.append(element('span', 'ln', line.continued ? '…' : line.new || line.old),
-      element('span', 'sign', line.new ? '+' : '−'), code);
+    cell.append(element('span', 'ln', line.continued ? '…' : line.new || line.old));
+    if (!data.reading) cell.append(element('span', 'sign', line.new ? '+' : '−'));
+    cell.append(code);
     lines.append(cell);
     previous = line;
   }
-  if (!data.lines.length) lines.append(element('p', 'ai-status', t(data.unavailable ? 'Text preview unavailable.' : 'No line changes')));
+  if (!data.lines.length) {
+    const empty = data.reading ? tr('没有可读内容', 'No readable content') : t('No line changes');
+    lines.append(element('p', 'ai-status', data.unavailable ? tr('无法预览文本。', 'Text preview unavailable.') : empty));
+  }
   return lines;
 }

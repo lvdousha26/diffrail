@@ -86,13 +86,17 @@ export class Rail {
     if (next !== this.overlay) {
       this.overlay = next;
       document.body.classList.toggle('float-rail', next);
-      railVisible(!next);
+      railVisible(!next && !this.singleDocument);
     }
     if (next) railVisible(false);
   }
 
   update(snapshot, mode) {
     this.all = snapshot.files;
+    this.singleDocument = snapshot.kind === 'document';
+    if (this.singleDocument) railVisible(false);
+    const reading = document.body.classList.contains('reading');
+    files.setAttribute('aria-label', t(reading ? 'Files' : 'Changed files'));
     if (this.mode !== mode) {
       this.mode = mode;
       this.viewed = new Map(JSON.parse(readPref('reviewed-' + mode, '[]')));
@@ -108,6 +112,7 @@ export class Rail {
       add += file.added;
       del += file.deleted;
     }
+    $('totals').hidden = reading;
     $('totals').replaceChildren(stats(add, del));
     this.draw();
   }
@@ -173,13 +178,16 @@ export class Rail {
       for (const file of group) {
         this.shown.push(file);
         const btn = element('button', 'file' + (dir ? ' nested' : ''));
-        btn.title = statusLabel(file) + ' · ' + (file.oldPath ? file.oldPath + ' → ' : '') + file.path;
+        btn.title = file.reading ? file.path : statusLabel(file) + ' · ' + (file.oldPath ? file.oldPath + ' → ' : '') + file.path;
         const label = element('span', 'filename', file.path.slice(dir ? dir.length + 1 : 0));
-        const type = file.status === 'U' ? '!' : file.status;
-        const badge = element('span', 'status s-' + file.status.replace('?', 'new'), type);
-        badge.title = statusLabel(file);
         this.paintReview(btn, file);
-        btn.append(label, stats(file.added, file.deleted), badge);
+        btn.append(label);
+        if (!file.reading) {
+          const type = file.status === 'U' ? '!' : file.status;
+          const badge = element('span', 'status s-' + file.status.replace('?', 'new'), type);
+          badge.title = statusLabel(file);
+          btn.append(stats(file.added, file.deleted), badge);
+        }
         btn.onclick = () => this.select(file);
         list.append(btn);
         this.buttons.set(file.path, btn);

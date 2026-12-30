@@ -1,4 +1,4 @@
-// Package review reads the current changes in a local Git working tree.
+// Package review reads a Git working tree or an immutable, in-memory source.
 package review
 
 import (
@@ -24,13 +24,17 @@ var ErrTooLarge = errors.New("Git output exceeds the size limit")
 var ErrStale = errors.New("file changed since the last scan")
 
 type Repo struct {
-	Dir string
+	Dir    string
+	Kind   string
+	static *staticSnapshot
 }
 
 type Snapshot struct {
-	Branch string `json:"branch"`
-	Head   string `json:"head"`
-	Files  []File `json:"files"`
+	Branch  string `json:"branch"`
+	Head    string `json:"head"`
+	Files   []File `json:"files"`
+	Kind    string `json:"kind,omitempty"`
+	Skipped int    `json:"skipped,omitempty"`
 }
 
 type File struct {
@@ -41,14 +45,17 @@ type File struct {
 	Added    int    `json:"added"`
 	Deleted  int    `json:"deleted"`
 	Binary   bool   `json:"binary"`
+	Reading  bool   `json:"reading,omitempty"`
+	Lines    int    `json:"lines,omitempty"`
 
 	// Preserve the comparison base chosen by Scan, including an unborn
 	// branch's empty tree or a deleted path's original blob.
-	base     string
-	header   string
-	worktree os.FileInfo
-	scanMode string
-	hasStats bool
+	base        string
+	header      string
+	worktree    os.FileInfo
+	scanMode    string
+	hasStats    bool
+	staticIndex int // One-based position in the immutable snapshot. Zero for Git.
 }
 
 // HasStats reports whether Scan obtained line counts. An empty untracked
@@ -78,7 +85,7 @@ func (f File) CanSummarize() bool {
 	if f.Binary || f.scanMode == "staged" && f.Status == "U" {
 		return false
 	}
-	if f.scanMode != "staged" && f.Status != "D" &&
+	if f.staticIndex == 0 && f.scanMode != "staged" && f.Status != "D" &&
 		(f.worktree == nil || !f.worktree.Mode().IsRegular()) {
 		return false
 	}
@@ -89,6 +96,10 @@ func (f File) CanSummarize() bool {
 // Current checks for edits made between listing a file and reading it. Git's
 // raw record covers object IDs, but uses zero for a dirty working copy.
 func (r *Repo) Current(file File) bool {
+	if r.static != nil || file.staticIndex != 0 {
+		i := file.staticIndex - 1
+		return r.static != nil && i >= 0 && i < len(r.static.Files) && r.static.Files[i] == file
+	}
 	root, err := os.OpenRoot(r.Dir)
 	if err != nil {
 		return false
@@ -182,8 +193,8 @@ func (r *Repo) git(ctx context.Context, limit int, args ...string) (string, erro
 	return out.text.String(), nil
 }
 
-func validMode(mode string) bool {
-	return mode == "all" || mode == "staged" || mode == "unstaged"
+func (r *Repo) validMode(mode string) bool {
+	return mode == "all" || r.static == nil && (mode == "staged" || mode == "unstaged")
 }
 
 func validPath(path string) bool {
@@ -212,9 +223,15 @@ func diffArgs(mode, base string) []string {
 	}
 }
 
-func validatePatch(mode string, file File) error {
-	if !validMode(mode) {
+func (r *Repo) validatePatch(mode string, file File) error {
+	if !r.validMode(mode) {
 		return errors.New("invalid diff mode")
+	}
+	if r.static != nil || file.staticIndex != 0 {
+		if !r.Current(file) {
+			return ErrStale
+		}
+		return nil
 	}
 	if !validPath(file.Path) || file.OldPath != "" && !validPath(file.OldPath) {
 		return errors.New("invalid diff path")
@@ -228,11 +245,21 @@ func validatePatch(mode string, file File) error {
 // Patch uses exactly the paths of one Scan result. Both sides of a rename
 // are needed for Git to emit a single rename instead of just an addition.
 func (r *Repo) Patch(ctx context.Context, mode string, file File, contextLines int) (string, error) {
-	if err := validatePatch(mode, file); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := r.validatePatch(mode, file); err != nil {
 		return "", err
 	}
 	if contextLines < 0 || contextLines > 1_000_000 {
 		return "", errors.New("invalid context line count")
+	}
+	if r.static != nil {
+		patch := r.static.data[file.staticIndex-1].patch
+		if len(patch) > maxPatch {
+			return "", ErrTooLarge
+		}
+		return patch, nil
 	}
 	if file.Status == "?" {
 		return r.newFilePatch(ctx, file.Path)

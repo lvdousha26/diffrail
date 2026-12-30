@@ -92,6 +92,7 @@
 .topic-meta .mono { font-family: var(--mono) }
 .topic-meta .multi { flex: none; margin-left: -5px }
 .topic-meta .stats { flex: none; font-size: 12px }
+.topic-meta .line-count { flex: none; font-variant-numeric: tabular-nums }
 .topic-meta .sample { flex: none; color: var(--muted); text-decoration: underline dotted var(--border); text-underline-offset: 3px }
 .source { margin-right: -5px; height: 24px; font-size: 12px; padding: 0 6px; gap: 4px }
 .source:hover:not(:disabled) { color: var(--accent); background: var(--tint) }
@@ -134,6 +135,7 @@
 .wide #ai-lines { font-size: 13px }
 .source-line { display: grid; grid-template-columns: 8ch 2.5ch minmax(0,1fr) }
 .source-line code { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 10px }
+.source-caption { padding: 8px 18px; color: var(--muted); background: var(--rail-bg); font: 600 12px/1.5 var(--sans); overflow-wrap: anywhere }
 .line-gap { padding-left: 3ch; background: var(--hunk); color: var(--hunk-text) }
 #ai-lines p { padding-left: 18px }
 

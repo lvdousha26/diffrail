@@ -97,6 +97,8 @@ func branch(title, impact string, children []*Node) *Node {
 	n := &Node{Title: title, Impact: impact, Children: children}
 	n.Detail.Expandable = true
 	for _, child := range children {
+		n.Detail.Reading = n.Detail.Reading || child.Detail.Reading
+		n.Detail.Lines += child.Detail.Lines
 		n.Detail.Added += child.Detail.Added
 		n.Detail.Deleted += child.Detail.Deleted
 		n.height = max(n.height, child.height+1)
