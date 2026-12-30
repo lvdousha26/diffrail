@@ -126,7 +126,7 @@ func TestSummarize(t *testing.T) {
 func TestVendorPayloads(t *testing.T) {
 	for _, host := range []string{"api.openai.com", "api.deepseek.com", "other.example"} {
 		c := mustClient(t, "https://"+host+"/v1", rand.Text())
-		b, err := c.requestBody("en", sample())
+		b, err := c.requestBody(overview, "en", sample())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,13 +160,13 @@ func TestInvalidInput(t *testing.T) {
 			t.Fatalf("bad input: %v", err)
 		}
 	}
-	if _, err := c.requestBody("bad", sample()); err != errInput {
+	if _, err := c.requestBody(overview, "bad", sample()); err != errInput {
 		t.Fatalf("bad language: %v", err)
 	}
 	for i := range large {
 		large[i].Evidence = strings.Repeat(">", 1320)
 	}
-	if _, err := c.requestBody("zh", large); err != nil {
+	if _, err := c.requestBody(overview, "zh", large); err != nil {
 		t.Fatalf("valid bounded items: %v", err)
 	}
 }

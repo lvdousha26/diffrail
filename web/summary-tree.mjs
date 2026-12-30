@@ -26,15 +26,25 @@ export class SummaryTree {
   }
 
   visit(node) {
+    if (this.trail.length >= 4 || node.outdated) return;
     if (this.job && this.job.node !== node) this.abort();
     this.trail.push(node);
     this.resume();
   }
 
-  back() {
-    if (this.trail.length <= 1) return;
+  page(index) {
+    const node = this.current;
+    if (!this.local || index < 0 || index >= node.pages || index === node.page) return;
     this.abort();
-    this.trail.pop();
+    node.groups = null;
+    node.page = index;
+    this.resume();
+  }
+
+  back(index = this.trail.length - 2) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.trail.length - 1) return;
+    this.abort();
+    this.trail.length = index + 1;
     this.render();
   }
 
@@ -42,7 +52,7 @@ export class SummaryTree {
     if (!this.job) return;
     this.job.controller.abort();
     this.job = null;
-    this.usage.interrupted++;
+    if (!this.local) this.usage.interrupted++;
   }
 
   stop() {
@@ -59,8 +69,8 @@ export class SummaryTree {
 
   pump() {
     if (!this.job && !this.paused) {
-      const node = !this.current.groups ? this.current : this.prefetch &&
-        this.current.groups.find(child => child.expandable && !child.groups && !child.error);
+      const node = !this.current.groups ? this.current : this.prefetch && this.trail.length < 4 &&
+        this.current.groups.find(child => child.expandable && !child.outdated && !child.groups && !child.error);
       if (node) {
         this.job = { node, controller: new AbortController() };
         this.run(this.job);
@@ -72,9 +82,13 @@ export class SummaryTree {
   async run(job) {
     const { node, controller } = job;
     try {
-      const result = await this.load(node.id, controller.signal);
+      const result = await this.load(node.id, controller.signal, node.page || 0);
       if (job !== this.job) return;
       node.groups = result.groups;
+      if (result.pages) {
+        node.pages = result.pages;
+        node.page ??= 0;
+      }
       if (!result.cached) this.record(result.usage);
     } catch (e) {
       if (job !== this.job) return;

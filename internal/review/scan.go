@@ -241,15 +241,20 @@ func (r *Repo) Refresh(ctx context.Context, mode, previousProbe string) (Snapsho
 	return snapshot, s.probe, nil
 }
 
+// Hash an empty stream without -w. Works for SHA-1 and SHA-256 repos.
+func (r *Repo) emptyTree(ctx context.Context) (string, error) {
+	empty, err := r.git(ctx, 128, "hash-object", "-t", "tree", "--stdin")
+	return strings.TrimSpace(empty), err
+}
+
 func (r *Repo) scan(ctx context.Context, mode string, s status) (Snapshot, error) {
 	base := s.head
 	if s.tracked && mode == "all" && base == "" {
-		// Hash an empty stream without -w. Works for SHA-1 and SHA-256 repos.
-		empty, err := r.git(ctx, 128, "hash-object", "-t", "tree", "--stdin")
+		var err error
+		base, err = r.emptyTree(ctx)
 		if err != nil {
 			return Snapshot{}, err
 		}
-		base = strings.TrimSpace(empty)
 	}
 	changes := make(map[string]*change)
 	if s.tracked {

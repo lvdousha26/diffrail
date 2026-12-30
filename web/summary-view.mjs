@@ -21,6 +21,12 @@ export function topics(tree, read, related) {
   const list = element('ol', 'topics');
   tree.current.groups.forEach((node, index) => {
     const row = element('li', 'topic');
+    if (node.outdated) {
+      row.className = 'outdated';
+      row.append(element('b', '', node.title), element('span', '', tr('待更新', 'Out of date')));
+      list.append(row);
+      return;
+    }
     const paths = node.paths || [node.path];
     const highlight = () => related(paths);
     const clear = () => related();
@@ -36,14 +42,15 @@ export function topics(tree, read, related) {
     const arrow = element('i', active ? 'busy' : '');
     if (next) arrow.append(icon(active ? 'refresh' : 'right'));
     drill.append(element('span', 'ordinal', String(index + 1).padStart(2, '0')), text, arrow);
-    drill.title = !next ? t('Source') : node.groups ? tr('查看子主题', 'Show subtopics') :
+    drill.title = !next ? t('Source') : node.groups || tree.local ? tr('查看子主题', 'Show subtopics') :
       tr('展开并总结这一组', 'Summarize this group');
     drill.onclick = () => next ? tree.visit(node) : read(node);
     const meta = element('div', 'topic-meta');
     const line = node.new || node.old;
     const where = node.path + (node.files === 1 && line ? ':' + line : '');
     const location = element('span', 'mono', node.files === 1 ? where : where.split('/').at(-1));
-    location.title = node.files === 1 ? where : paths.join('\n') + (paths.length < node.files ? '\n…' : '');
+    const examples = paths.slice(0, 12);
+    location.title = node.files === 1 ? where : examples.join('\n') + (examples.length < node.files ? '\n…' : '');
     meta.append(location);
     if (node.files > 1) {
       const total = element('span', 'multi', tr('等 ', '· ') + fileCount(node.files));
@@ -66,6 +73,26 @@ export function topics(tree, read, related) {
     list.append(row);
   });
   return list;
+}
+
+export function blockPages(tree) {
+  const { page, pages } = tree.current;
+  const bar = element('div', 'source-pages block-pages');
+  const jump = element('input');
+  jump.type = 'number';
+  jump.min = 1;
+  jump.max = pages;
+  jump.value = page + 1;
+  jump.setAttribute('aria-label', tr('改动块页码', 'Block page'));
+  jump.onchange = () => {
+    if (jump.value && jump.checkValidity()) tree.page(Number(jump.value) - 1);
+    else jump.value = page + 1;
+  };
+  bar.append(element('span', '', tr('逐块查看', 'Individual blocks')), element('div', 'spacer'),
+    action('block-prev', 'left', 'Previous page', () => tree.page(page - 1), page === 0),
+    jump, element('span', '', '/ ' + pages),
+    action('block-next', 'right', 'Next page', () => tree.page(page + 1), page + 1 === pages));
+  return bar;
 }
 
 export function sourcePage(data, file, page, go) {
@@ -101,9 +128,15 @@ export function sourcePage(data, file, page, go) {
       action('ai-last', 'last', 'Last page', () => go(file, data.pages - 1), end));
     panel.append(bar);
   }
-  const lines = element('div');
+  const lines = sourceLines(data);
   lines.id = 'ai-lines';
   lines.tabIndex = 0;
+  panel.append(lines);
+  return panel;
+}
+
+export function sourceLines(data) {
+  const lines = element('div');
   let previous;
   for (const line of data.lines) {
     if (previous && !line.continued && (line.hunk || (line.old && previous.old && line.old !== previous.old + 1) ||
@@ -111,12 +144,17 @@ export function sourcePage(data, file, page, go) {
       lines.append(element('div', 'line-gap', '…'));
     }
     const cell = element('div', 'source-line ' + (line.new ? 'add' : 'del'));
+    cell.dataset[line.new ? 'line' : 'old'] = line.new || line.old;
+    const code = element('code', '', line.text);
+    if (line.noNewline || line.crlf) {
+      cell.title = line.noNewline ? t('No newline at end of file') : 'CRLF';
+      if (line.noNewline || !previous?.crlf) code.append(element('span', 'ending', cell.title));
+    }
     cell.append(element('span', 'ln', line.continued ? '…' : line.new || line.old),
-      element('span', 'sign', line.new ? '+' : '−'), element('code', '', line.text));
+      element('span', 'sign', line.new ? '+' : '−'), code);
     lines.append(cell);
     previous = line;
   }
   if (!data.lines.length) lines.append(element('p', 'ai-status', t(data.unavailable ? 'Text preview unavailable.' : 'No line changes')));
-  panel.append(lines);
-  return panel;
+  return lines;
 }

@@ -1,7 +1,8 @@
 import { $, element, language, t, toast } from './ui.mjs';
 import { fileRequest, post } from './api.mjs';
 import { SummaryTree } from './summary-tree.mjs';
-import { fileCount, sourcePage, topics, tr } from './summary-view.mjs';
+import { FullReview } from './full.mjs';
+import { blockPages, fileCount, sourcePage, topics, tr } from './summary-view.mjs';
 
 const panel = $('summary');
 const content = $('ai-content');
@@ -25,6 +26,16 @@ function matches(selection, snapshot, mode) {
   if (!selection || !snapshot || selection.mode !== mode) return false;
   if (!selection.path) return selection.tag === snapshot.tag;
   return snapshot.files.some(f => f.path === selection.path && f.revision === selection.revision);
+}
+
+function revisions(snapshot, path) {
+  return new Map(snapshot.files.filter(f => !path || f.path === path).map(f => [f.path, f.revision]));
+}
+
+function affected(selection, snapshot) {
+  const now = revisions(snapshot, selection.path);
+  const before = selection.revisions;
+  return new Set([...before.keys(), ...now.keys()].filter(path => before.get(path) !== now.get(path)));
 }
 
 function showUsage() {
@@ -61,8 +72,20 @@ export class Summary {
     $('ai-current').onclick = () => this.choose(true);
     $('ai-demand').onclick = () => this.mode(false);
     $('ai-prefetch').onclick = () => this.mode(true);
+    $('ai-quick').onclick = () => this.method(false);
+    $('ai-full').onclick = () => this.method(true);
     $('ai-generate').onclick = () => this.start();
-    $('ai-stop').onclick = () => this.tree?.stop();
+    $('ai-stop').onclick = () => {
+      this.auto(false);
+      if (this.page === 'full') this.full.stop();
+      else this.tree?.stop();
+    };
+    $('ai-update').onclick = () => this.start(true);
+    $('ai-auto-update').onchange = e => {
+      const warn = tr('自动更新会把后续改动发送给当前模型服务，可能产生费用。仅在此面板打开时运行。是否开启？',
+        'Send subsequent changes to this provider while this panel is open? Additional charges may apply.');
+      this.auto(e.target.checked && confirm(warn));
+    };
     $('ai-forget').onclick = () => this.forget();
     $('ai-prefetch').title = tr('预取当前层下的子主题，最多多发 4 次请求', 'Up to 4 extra requests for the next level');
     window.addEventListener('pagehide', () => {
@@ -70,7 +93,14 @@ export class Summary {
       this.cancel();
       if (this.session) this.forget();
     });
-    this.mode(false);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.autoRunning) {
+        this.full?.stop();
+        this.tree?.stop();
+      }
+      if (this.automatic) this.auto(true);
+    });
+    this.method(false);
     this.lock(false);
   }
 
@@ -80,18 +110,21 @@ export class Summary {
     this.fit();
     if (settings || !this.tree && this.page !== 'source') this.setup();
     else this.display(this.page);
+    if (this.automatic) this.auto(true);
   }
 
-  close() {
+  close(editing = false) {
     if (panel.hidden) return;
     this.cancel();
+    if (!editing) this.auto(false);
     this.related();
     key.value = '';
     panel.hidden = true;
+    this.onRendered?.();
     panel.classList.remove('wide');
     $('ai-toggle').setAttribute('aria-expanded', 'false');
     if (this.page === 'source') {
-      this.page = this.tree ? 'tree' : 'setup';
+      this.page = this.overview();
       content.replaceChildren();
     }
     this.fit();
@@ -99,13 +132,22 @@ export class Summary {
   }
 
   cancel() {
+    clearTimeout(this.autoTimer);
+    // Only the current job can account for an interrupted batch. Never
+    // transfer a budget with unknown charges to an automatic replacement.
+    if (this.full?.request && this.full.paying && this.full.limit) this.auto(false);
+    this.full?.stop();
     if (this.starting) {
       // A replacement may already have revoked the previous credential.
       // Discard both handles rather than display an expired configuration.
       if (this.session) post('ai/forget', { session: this.session }).catch(() => {});
-      this.session = this.tree = this.selection = this.last = null;
+      this.session = this.tree = this.full = this.selection = this.last = null;
+      this.changed = null;
       this.freeze(null);
       this.lock(false);
+      this.auto(false);
+      this.display('setup');
+      this.method(this.every);
     }
     this.reading?.abort();
     this.reading = null;
@@ -116,6 +158,7 @@ export class Summary {
   freeze(ticket) {
     this.starting = ticket;
     $('ai-setup').inert = $('ai-controls').inert = $('ai-back').disabled = !!ticket;
+    $('ai-content').inert = $('ai-trail').inert = $('ai-config').disabled = !!ticket;
     this.choose(this.currentFile);
   }
 
@@ -129,7 +172,8 @@ export class Summary {
   async forget() {
     const session = this.session;
     this.cancel();
-    this.session = this.tree = this.selection = this.last = null;
+    this.session = this.tree = this.full = this.selection = this.last = null;
+    this.auto(false);
     key.value = '';
     this.lock(false);
     this.setup();
@@ -152,19 +196,35 @@ export class Summary {
     $('ai-generate').disabled = !!this.starting || !snapshot?.files.length || current && !active;
   }
 
+  method(every) {
+    this.every = every;
+    pressed('ai-full', every);
+    pressed('ai-quick', !every);
+    $('ai-controls').hidden = every;
+    $('ai-generate').textContent = t(every ? 'Estimate usage' : 'Generate summary');
+    $('ai-disclosure').textContent = every ?
+      tr('估算在本机完成。确认后将发送所选文件名和全部可读改动，请先检查敏感信息。',
+        'The estimate is local. Starting sends filenames and all eligible changes. Check for secrets first.') :
+      t('Generating sends filenames and change excerpts to this provider. Check for secrets first.');
+    this.mode(this.prefetch);
+  }
+
   mode(enabled) {
     this.prefetch = enabled;
     pressed('ai-demand', !enabled);
     pressed('ai-prefetch', enabled);
-    $('ai-cost').textContent = enabled ?
+    $('ai-cost').textContent = this.every ?
+      tr('为每块改动生成短摘要，再逐层合并。未变的内容直接复用。', 'Summarize each block, then combine the results. Unchanged blocks are reused.') : enabled ?
       tr('每层最多多发 4 次请求，打开子主题更快。', 'Up to 4 extra requests per level for faster navigation.') :
       tr('先请求一次，展开新主题时再计费。', 'One initial request. Opening a new topic may incur another charge.');
-    if (this.page === 'tree') this.tree?.mode(enabled);
+    if (this.page === 'tree' && !this.full && !this.changed?.size) this.tree?.mode(enabled);
   }
 
   setup(message = '') {
     this.cancel();
+    this.auto(false);
     this.display('setup');
+    this.method(this.every);
     this.choose(this.currentFile);
     notice(message);
   }
@@ -172,9 +232,11 @@ export class Summary {
   update() {
     const { snapshot, mode } = this.state();
     if (this.starting && !matches(this.starting, snapshot, mode)) this.cancel();
-    if (this.selection && !matches(this.selection, snapshot, mode)) {
-      if (this.local) this.tree = this.selection = this.last = null;
-      else this.invalidate({ status: 409 });
+    if (this.selection && (!snapshot || this.selection.observed !== snapshot.tag) &&
+      (this.changed?.size || !matches(this.selection, snapshot, mode))) {
+      if (this.local) this.tree = this.full = this.selection = this.last = null;
+      else if (!snapshot || this.selection.mode !== mode) this.invalidate({ status: 409 });
+      else this.markChanges(snapshot);
     }
     if (this.local && !matches(this.local, snapshot, mode)) this.localChanged();
     if (this.page === 'setup' && !this.starting) this.choose(this.currentFile);
@@ -192,7 +254,7 @@ export class Summary {
 
   invalidate(e) {
     this.cancel();
-    this.tree = this.selection = this.last = null;
+    this.tree = this.full = this.selection = this.last = null;
     if (e.status === 410) {
       this.session = null;
       this.lock(false);
@@ -201,10 +263,17 @@ export class Summary {
       tr('改动已更新。重新生成后才能继续查看摘要。', 'Changes updated. Generate a new summary to continue.'));
   }
 
-  async start() {
+  async start(update = false, automatic = false) {
     const { active, snapshot, mode } = this.state();
-    if (this.starting || !snapshot || this.currentFile && !active) return;
-    const path = this.currentFile ? active.path : '';
+    if (this.starting || !snapshot || update && !this.selection || !update && this.currentFile && !active) return;
+    const path = update ? this.selection.path : this.currentFile ? active.path : '';
+    const full = update ? this.selection.full : this.every;
+    // A manual estimate starts a new approval cycle. A subsequent write
+    // cannot silently run that plan or restart the previous token budget.
+    if (full && !automatic) this.auto(false);
+    const revision = path && snapshot.files.find(f => f.path === path)?.revision;
+    if (path && !revision || !snapshot.files.length) return;
+    clearTimeout(this.autoTimer);
     if (!this.session && !model.value.trim()) {
       notice(t('invalid AI model'));
       model.focus();
@@ -212,34 +281,60 @@ export class Summary {
     }
     const credentials = this.session ? { session: this.session } :
       { baseUrl: base.value.trim(), model: model.value.trim(), key: key.value.trim() };
-    const ticket = { mode, path, tag: snapshot.tag, revision: active?.revision };
+    const ticket = { mode, path, tag: snapshot.tag, revision, full, revisions: revisions(snapshot, path) };
+    const previous = this.full;
     this.freeze(ticket);
+    $('ai-update').disabled = true;
     notice();
     try {
       // Creating the local session is separate from spending the first request.
-      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag });
+      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, full });
       if (this.starting !== ticket) {
         post('ai/forget', { session: info.session }).catch(() => {});
         return;
       }
       this.session = info.session;
       this.selection = ticket;
+      this.changed = this.full = this.last = null;
       this.freeze(null);
       key.value = '';
       base.value = base.value.trim();
       model.value = model.value.trim();
       this.lock(true);
+      if (automatic && (!this.automatic || panel.hidden || document.hidden)) {
+        this.tree = this.selection = null;
+        this.setup(tr('已取消自动更新。', 'Automatic update canceled.'));
+        return;
+      }
       this.counts = info;
       this.tree = new SummaryTree(
-        (node, signal) => post('ai/summarize', { session: info.session, node }, signal),
+        (node, signal, page) => post('ai/summarize', { session: info.session, node, page }, signal),
         () => this.render(), usage, e => this.invalidate(e));
-      this.tree.prefetch = this.prefetch;
+      this.tree.prefetch = !full && this.prefetch;
+      this.tree.local = full;
+      if (full) {
+        this.full = new FullReview(info, usage, () => this.fullProgress(), e => this.invalidate(e));
+        if (automatic && previous?.limit) {
+          const remaining = previous.limit - previous.progress.spent;
+          $('full-budget').value = Math.max(1, remaining);
+          if (remaining <= 0) this.auto(false);
+        }
+        this.display('full');
+        this.autoRunning = automatic && this.automatic;
+        this.full.run(automatic && this.automatic);
+        return;
+      }
       this.display('tree');
+      this.autoRunning = automatic;
       this.tree.resume();
     } catch (e) {
       if (this.starting !== ticket) return;
       if (e.status === 409 || e.status === 410) this.invalidate(e);
-      else notice(e.message);
+      else if (update) {
+        this.auto(false);
+        $('ai-update').disabled = false;
+        $('ai-delta').textContent = e.message;
+      } else notice(e.message);
     } finally {
       if (this.starting === ticket) this.freeze(null);
     }
@@ -249,29 +344,121 @@ export class Summary {
     if (this.page === 'tree') this.tree.back();
     else if (this.tree) {
       this.cancel();
-      this.tree.prefetch = this.prefetch;
-      this.display('tree');
+      this.tree.prefetch = !this.full && !this.changed?.size && this.prefetch;
+      this.display(this.overview());
     } else this.close();
+  }
+
+  overview() {
+    if (!this.tree) return 'setup';
+    return this.full && this.full.stage !== 'done' ? 'full' : 'tree';
+  }
+
+  fullProgress() {
+    if (this.page !== 'full' || !this.full) return;
+    const { stage, progress, request } = this.full;
+    if (!request) this.autoRunning = false;
+    if (stage === 'paused' && this.full.paying && this.full.limit) this.auto(false);
+    if (stage === 'done') {
+      this.tree.current.groups = progress.groups;
+      this.counts = progress;
+      this.display('tree');
+      return;
+    }
+    if (stage === 'budget' || stage === 'error') this.auto(false);
+    this.full.draw(false);
+    $('ai-stop').hidden = !request;
+    showUsage();
+  }
+
+  auto(enabled) {
+    clearTimeout(this.autoTimer);
+    this.automatic = $('ai-auto-update').checked = enabled;
+    if (!enabled && this.autoRunning) {
+      this.autoRunning = false;
+      this.tree?.stop();
+      this.full?.stop();
+    }
+    if (enabled && this.changed?.size && !panel.hidden && !document.hidden && !$('ai-update').disabled) {
+      this.autoTimer = setTimeout(() => {
+        if (this.automatic && !panel.hidden && !document.hidden) this.start(true, true);
+      }, 3000);
+    }
+  }
+
+  markChanges(snapshot) {
+    const ticket = this.selection;
+    ticket.observed = snapshot.tag;
+    const changes = affected(ticket, snapshot);
+    if (!changes.size && !this.changed?.size && this.tree?.trail[0].groups) return;
+    this.cancel();
+    this.changed = changes;
+    this.tree.prefetch = !changes.size && !this.full && this.prefetch;
+    if (this.page === 'setup') return;
+    this.display(this.overview());
+    this.auto(this.automatic);
+  }
+
+  showChanges() {
+    const dirty = this.changed?.size && (this.page === 'tree' || this.page === 'full');
+    $('ai-changes').hidden = !dirty;
+    if (!dirty) return;
+    const { snapshot } = this.state();
+    const path = this.selection.path;
+    const available = path ? snapshot.files.some(f => f.path === path) : snapshot.files.length > 0;
+    $('ai-delta').textContent = available ?
+      tr(`${this.changed.size} 个文件已变化`, `${fileCount(this.changed.size)} changed`) :
+      tr('此范围已没有待审改动', 'No remaining changes in this scope');
+    $('ai-delta').title = [...this.changed].join('\n');
+    $('ai-update').disabled = !available || !!this.starting;
+    if (!available) this.auto(false);
+  }
+
+  history() {
+    const { trail } = this.tree;
+    const bar = $('ai-trail');
+    bar.hidden = trail.length <= 1;
+    bar.replaceChildren();
+    for (let i = 0; i < trail.length - 1; i++) {
+      const link = element('button', '', trail[i].title || tr('全部主题', 'All topics'));
+      link.title = link.textContent;
+      link.onclick = () => this.tree.back(i);
+      bar.append(link);
+    }
   }
 
   display(page) {
     this.related();
     this.page = page;
     $('ai-setup').hidden = page !== 'setup';
-    $('ai-controls').hidden = page === 'source';
+    $('ai-controls').hidden = page === 'source' || page === 'full';
+    $('ai-loading').hidden = page === 'tree' && !!this.full;
+    $('ai-trail').hidden = true;
+    $('ai-auto').hidden = page !== 'tree';
+    $('full-panel').hidden = !this.full || page !== 'full' && page !== 'tree';
+    this.showChanges();
     $('ai-config').hidden = page === 'setup';
-    $('ai-back').hidden = page === 'tree' ? this.tree.trail.length <= 1 : !this.tree;
-    $('ai-title').textContent = t(page === 'source' ? 'Changed lines' : page === 'setup' ? 'AI settings' : 'AI summary');
+    $('ai-back').hidden = page === 'full' || (page === 'tree' ? this.tree.trail.length <= 1 : !this.tree);
+    $('ai-title').hidden = page === 'tree';
+    $('ai-title').textContent = t(page === 'source' ? 'Changed lines' : page === 'full' ? 'Every block' : 'AI settings');
+    panel.setAttribute('aria-labelledby', page === 'tree' ? 'ai-scope' : 'ai-title');
+    if (page === 'tree') $('ai-title').after($('ai-controls'));
+    else $('ai-cost').before($('ai-controls'));
     $('ai-footer').hidden = page === 'source' && !this.tree;
     panel.classList.remove('wide');
-    content.hidden = page === 'setup';
+    content.hidden = page === 'setup' || page === 'full';
     scope.textContent = tr('生成方式', 'Loading');
     scope.title = '';
     $('ai-scroll').scrollTop = 0;
     if (page === 'tree') this.render();
     else {
       content.replaceChildren();
+      this.onRendered?.();
       $('ai-stop').hidden = true;
+      if (page === 'full') {
+        $('full-panel').hidden = !!this.changed?.size;
+        if (!this.changed?.size) this.fullProgress();
+      }
       showUsage();
     }
   }
@@ -279,29 +466,43 @@ export class Summary {
   render() {
     if (this.page !== 'tree' || !this.tree) return;
     const { current, trail, job, background } = this.tree;
+    if (!job) this.autoRunning = false;
+    this.history();
+    this.showChanges();
+    if (this.full) {
+      this.full.draw(true);
+      $('full-panel').hidden = !!this.changed?.size;
+    }
     $('ai-back').hidden = trail.length <= 1;
     $('ai-stop').hidden = !job;
     // In a single-file scope every group refers to a different span of the same path.
-    const files = this.counts.files > 1 && trail[0].groups ?
+    const files = !this.full && this.counts.files > 1 && trail[0].groups ?
       trail[0].groups.reduce((sum, g) => sum + g.files, 0) : this.counts.files;
     const label = this.selection.path || fileCount(files);
-    const skipped = this.counts.skipped + this.counts.files - files;
+    const skipped = this.full ? 0 : this.counts.skipped + this.counts.files - files;
     scope.textContent = trail.length === 1 ? label : tr(`第 ${trail.length} 层`, `Level ${trail.length}`);
     scope.title = [label, ...trail.slice(1).map(n => n.title)].join(' / ');
     showUsage();
     const next = document.createDocumentFragment();
     if (current.title) {
       const parent = element('div', 'topic-parent');
-      parent.append(element('b', '', current.title), element('span', 'impact', current.impact));
+      const outdated = this.changed?.size && (current.paths || [current.path]).some(path => this.changed.has(path));
+      parent.append(element('b', '', current.title), element('span', 'impact', outdated ? tr('待更新', 'Out of date') : current.impact));
       next.append(parent);
     }
     if (current.groups) {
+      if (current.pages > 1) next.append(blockPages(this.tree));
+      for (const g of current.groups) {
+        g.outdated = !!this.changed?.size && (g.paths || [g.path]).some(path => this.changed.has(path));
+      }
       next.append(topics(this.tree, node => this.source(node, Math.max(0, node.paths?.indexOf(node.path) ?? 0)), this.related));
       if (skipped && trail.length === 1) {
         next.append(element('p', 'ai-status', tr(`已跳过 ${skipped} 个敏感或非文本文件`,
           `Skipped ${skipped} sensitive or non-text files`)));
       }
       if (background) next.append(element('p', 'ai-status', tr('正在预取下一层…', 'Prefetching the next level…')));
+    } else if (this.changed?.size) {
+      next.append(element('p', 'ai-status', tr('更新后继续审阅。', 'Update to continue reviewing.')));
     } else if (job) {
       next.append(element('p', 'ai-status', tr('正在整理改动…', 'Reading changes…')));
     } else {
@@ -315,6 +516,7 @@ export class Summary {
     if (current !== this.last || !current.groups) $('ai-scroll').scrollTop = 0;
     else if (focused !== false) content.querySelectorAll('button')[focused]?.focus({ preventScroll: true });
     this.last = current;
+    this.onRendered?.();
   }
 
   async source(node, file = 0, page = 0, localFile = null) {

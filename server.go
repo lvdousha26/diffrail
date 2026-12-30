@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,12 +39,50 @@ type app struct {
 // snapshot can reach Git and the editor. Client-supplied Git flags, revisions
 // and rename sources are never passed to a command.
 type view struct {
-	mu    sync.Mutex
-	probe string
-	tag   string
-	seq   int
-	body  []byte
-	files map[string]review.File
+	mu     sync.Mutex
+	probe  string
+	tag    string
+	seq    int
+	body   []byte
+	files  map[string]review.File
+	branch string
+	head   string
+	notice commitNotice
+}
+
+// Keep the transition with the snapshot. A tab displays it only if it
+// actually saw Previous, so refreshes and opening a new tab cannot replay it.
+type commitNotice struct {
+	Previous  string   `json:"previous,omitempty"`
+	Committed []string `json:"committed,omitempty"`
+}
+
+func (v *view) commits(ctx context.Context, repo *review.Repo, next review.Snapshot) commitNotice {
+	if v.tag == "" || v.branch != next.Branch || next.Branch == "" || next.Branch == "(detached)" {
+		return commitNotice{}
+	}
+	if next.Head == v.head {
+		return v.notice
+	}
+	if next.Head == "" || len(v.files) == 0 {
+		return commitNotice{}
+	}
+	paths := make([]string, 0, len(v.files))
+	for _, f := range v.files {
+		paths = append(paths, f.Path)
+		if f.OldPath != "" {
+			paths = append(paths, f.OldPath)
+		}
+	}
+	slices.Sort(paths)
+	// The notice is optional. A slow history lookup must not break live review.
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	changed, err := repo.Committed(ctx, v.head, next.Head, paths)
+	if err != nil || len(changed) == 0 {
+		return commitNotice{}
+	}
+	return commitNotice{Previous: v.head, Committed: changed}
 }
 
 func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handler {
@@ -59,6 +98,8 @@ func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handl
 	mux.HandleFunc("POST /api/read", a.file)
 	mux.HandleFunc("POST /api/save", a.file)
 	mux.HandleFunc("POST /api/ai/start", a.startSummary)
+	mux.HandleFunc("POST /api/ai/plan", a.summary)
+	mux.HandleFunc("POST /api/ai/step", a.summary)
 	mux.HandleFunc("POST /api/ai/summarize", a.summary)
 	mux.HandleFunc("POST /api/ai/source", a.summary)
 	mux.HandleFunc("POST /api/ai/forget", a.summary)
@@ -145,11 +186,13 @@ func (v *view) refresh(ctx context.Context, a *app, mode string, force bool) (st
 	if previous == probe {
 		return v.tag, v.body, nil
 	}
+	notice := v.commits(ctx, a.repo, snapshot)
 	body, err := json.Marshal(struct {
 		review.Snapshot
+		commitNotice
 		Name     string `json:"name"`
 		ReadOnly bool   `json:"readOnly"`
-	}{snapshot, filepath.Base(a.repo.Dir), a.readOnly})
+	}{snapshot, notice, filepath.Base(a.repo.Dir), a.readOnly})
 	if err != nil {
 		return "", nil, err
 	}
@@ -163,6 +206,7 @@ func (v *view) refresh(ctx context.Context, a *app, mode string, force bool) (st
 		v.files[f.Path] = f
 	}
 	v.probe, v.body = probe, body
+	v.branch, v.head, v.notice = snapshot.Branch, snapshot.Head, notice
 	v.seq++
 	v.tag = fmt.Sprintf(`"%s-%d"`, mode, v.seq)
 	return v.tag, v.body, nil

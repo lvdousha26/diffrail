@@ -52,18 +52,106 @@ func TestWalkModesAndHunks(t *testing.T) {
 	all := tr.scan("all")
 	tr.checkChanges("all", all["code.go"],
 		Change{Old: 2, Text: "before", Header: first, Hunk: true}, Change{New: 2, Text: "stage"},
-		Change{New: 3, Text: "extra"}, Change{Old: 6, Text: "old", Header: second, Hunk: true},
-		Change{New: 7, Text: "new"})
+		Change{New: 3, Text: "extra"}, Change{Old: 6, Text: "old", Header: second, Hunk: true, NoNewline: true},
+		Change{New: 7, Text: "new", NoNewline: true})
 	tr.checkChanges("staged", tr.scan("staged")["code.go"],
 		Change{Old: 2, Text: "before", Header: first, Hunk: true}, Change{New: 2, Text: "stage"})
 	tr.checkChanges("unstaged", tr.scan("unstaged")["code.go"],
-		Change{New: 3, Text: "extra", Header: "stage", Hunk: true}, Change{Old: 6, Text: "old", Header: second, Hunk: true},
-		Change{New: 7, Text: "new"})
-	tr.checkChanges("all", all["new"], Change{New: 1}, Change{New: 2, Text: "next"},
-		Change{New: 3}, Change{New: 4, Text: "last"})
+		Change{New: 3, Text: "extra", Header: "stage", Hunk: true}, Change{Old: 6, Text: "old", Header: second, Hunk: true, NoNewline: true},
+		Change{New: 7, Text: "new", NoNewline: true})
+	tr.checkChanges("all", all["new"], Change{New: 1, CRLF: true}, Change{New: 2, Text: "next"},
+		Change{New: 3}, Change{New: 4, Text: "last", NoNewline: true})
 	tr.checkChanges("all", all["empty"])
 	if !all["empty"].HasStats() || !all["empty"].CanSummarize() || !all["code.go"].HasStats() {
 		t.Fatal("expected text files with known line counts")
+	}
+}
+
+func TestFileModes(t *testing.T) {
+	tr := newTree(t)
+	tr.write("script", "echo\n")
+	tr.write("gone", "gone\n")
+	tr.commit()
+	tr.git("update-index", "--chmod=+x", "--", "script")
+	tr.git("rm", "-q", "--", "gone")
+	tr.write("added", "added\n")
+	tr.git("add", "--", "added")
+	tr.write("new", "new\n")
+	staged := tr.scan("staged")
+	check := func(f File, before, after string) {
+		t.Helper()
+		old, next := f.Modes()
+		if old != before || next != after {
+			t.Fatalf("%q modes: %q to %q, want %q to %q", f.Path, old, next, before, after)
+		}
+	}
+	check(staged["script"], "100644", "100755")
+	check(staged["gone"], "100644", "000000")
+	check(staged["added"], "000000", "100644")
+	check(tr.scan("all")["new"], "000000", "100644")
+	check(File{Status: "?"}, "", "")
+	check(File{header: ":100644 12389x"}, "", "")
+	if workFileMode(0755) != "100755" {
+		t.Fatal("executable untracked mode lost")
+	}
+	tr.checkChanges("staged", staged["script"])
+}
+
+func TestWalkLineEndings(t *testing.T) {
+	tr := newTree(t)
+	const marker = "\\ No newline at end of file"
+	long := strings.Repeat("x", fragmentSize)
+	tr.write("mixed", "old\r\nlast old")
+	tr.write("long", long+"\r\n")
+	tr.write("terminator", "same")
+	tr.write("cr", "old\r")
+	tr.commit()
+	tr.write("mixed", "next\n\r\n"+marker+"\nlast new")
+	tr.write("long", long)
+	tr.write("terminator", "same\r\n")
+	tr.write("new", long+"\r\n"+marker+"\n"+long+"end")
+	tr.write("cr", long[1:]+long+"\r")
+	files := tr.scan("all")
+	tr.checkChanges("all", files["mixed"],
+		Change{Old: 1, Text: "old", Hunk: true, CRLF: true},
+		Change{Old: 2, Text: "last old", NoNewline: true},
+		Change{New: 1, Text: "next"}, Change{New: 2, CRLF: true},
+		Change{New: 3, Text: marker}, Change{New: 4, Text: "last new", NoNewline: true})
+	tr.checkChanges("all", files["terminator"],
+		Change{Old: 1, Text: "same", Hunk: true, NoNewline: true},
+		Change{New: 1, Text: "same", CRLF: true})
+	// The patch's +/- prefix uses one byte of the first fragment.
+	tr.checkChanges("all", files["long"],
+		Change{Old: 1, Text: long[1:], Hunk: true},
+		Change{Old: 1, Text: "x", Continued: true, CRLF: true},
+		Change{New: 1, Text: long[1:]},
+		Change{New: 1, Text: "x", Continued: true, NoNewline: true})
+	tr.checkChanges("all", files["new"],
+		Change{New: 1, Text: long, CRLF: true}, Change{New: 2, Text: marker},
+		Change{New: 3, Text: long}, Change{New: 3, Text: "end", Continued: true, NoNewline: true})
+	tr.checkChanges("all", files["cr"],
+		Change{Old: 1, Text: "old\r", Hunk: true, NoNewline: true},
+		Change{New: 1, Text: long[1:]}, Change{New: 1, Text: long, Continued: true},
+		Change{New: 1, Text: "\r", Continued: true, NoNewline: true})
+}
+
+func TestNoNewlineAcrossBuffers(t *testing.T) {
+	// Place the start of the marker at different offsets in Scanner's
+	// first buffer. It must never be delivered as a second change.
+	for i := range len(noNewlineMarker) {
+		body := strings.Repeat("a", fragmentSize-1-i)
+		input := strings.NewReader(body + "\n" + noNewlineMarker)
+		calls := 0
+		err := walkLines(t.Context(), input, true, func(text []byte, c Change) error {
+			calls++
+			if string(text) != body || !c.NoNewline || c.CRLF || c.Continued {
+				t.Fatalf("marker split at %d: got %d bytes and %+v", i, len(text), c)
+			}
+			return nil
+		})
+		if err != nil || calls != 1 {
+			t.Fatalf("marker split at %d: %d calls, %v", i, calls, err)
+		}
 	}
 }
 
@@ -92,7 +180,7 @@ func TestWalkLargeFiles(t *testing.T) {
 			}
 			if c.Old != 0 {
 				old++
-				if c.Old != 1 || c.New != 0 || c.Text != "before" || c.Continued || !c.Hunk {
+				if c.Old != 1 || c.New != 0 || c.Text != "before" || c.Continued || !c.Hunk || !c.NoNewline || c.CRLF {
 					return errors.New("incorrect deletion")
 				}
 				return nil
@@ -121,6 +209,9 @@ func TestWalkLargeFiles(t *testing.T) {
 				if c.Text != "line" {
 					return fmt.Errorf("wrong text at %d", c.New)
 				}
+			}
+			if c.CRLF != (next == lines+1 && offset == len(huge)) || c.NoNewline != (next == lines+3) {
+				return fmt.Errorf("unexpected ending flags at line %d byte %d", next, offset)
 			}
 			return nil
 		})
@@ -154,7 +245,7 @@ func TestWalkRejectsInvalidAndStale(t *testing.T) {
 	tr.write("fresh", "changed content")
 	tr.rejectChanges("all", all["tracked"], ErrStale)
 	tr.rejectChanges("all", all["fresh"], ErrStale)
-	tr.checkChanges("staged", staged["tracked"], Change{Old: 1, Text: "base", Hunk: true}, Change{New: 1, Text: "stage"})
+	tr.checkChanges("staged", staged["tracked"], Change{Old: 1, Text: "base", Hunk: true, NoNewline: true}, Change{New: 1, Text: "stage", NoNewline: true})
 	tr.git("add", "tracked")
 	tr.rejectChanges("staged", staged["tracked"], ErrStale)
 }

@@ -16,12 +16,8 @@ import (
 	"github.com/lvdousha26/diffrail/internal/review"
 )
 
-// Use production snapshots so file identities, Git hunk boundaries and
-// zero-context line numbers all participate in the round trip.
-func fixture(t testing.TB, base, work map[string]string) (*review.Repo, Scope) {
-	t.Helper()
-	r := &review.Repo{Dir: t.TempDir()}
-	git := func(args ...string) {
+func fixtureGit(t testing.TB, r *review.Repo) func(...string) {
+	return func(args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = r.Dir
@@ -33,6 +29,14 @@ func fixture(t testing.TB, base, work map[string]string) (*review.Repo, Scope) {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
+}
+
+// Use production snapshots so file identities, Git hunk boundaries and
+// zero-context line numbers all participate in the round trip.
+func fixture(t testing.TB, base, work map[string]string) (*review.Repo, Scope) {
+	t.Helper()
+	r := &review.Repo{Dir: t.TempDir()}
+	git := fixtureGit(t, r)
 	write := func(files map[string]string) {
 		t.Helper()
 		for path, text := range files {
@@ -42,6 +46,7 @@ func fixture(t testing.TB, base, work map[string]string) (*review.Repo, Scope) {
 		}
 	}
 	git("init", "-q", "--template=")
+	git("config", "core.autocrlf", "false")
 	if len(base) > 0 {
 		write(base)
 		git("add", ".")
@@ -306,6 +311,9 @@ func TestNoncontiguousHunks(t *testing.T) {
 		t.Fatalf("got %d hunks, want 3", len(p))
 	}
 	child, d := p.Combine([]int{3, 1})
+	if !slices.Equal(child.Ranges(), [][4]int{{2, 18, 2, 18}, {42, 58, 42, 58}}) {
+		t.Fatalf("ranges must skip the unselected hunk: %v", child.Ranges())
+	}
 	if d.Files != 1 || d.Added != 2*rows || d.Deleted != 2*rows || d.Old != 2 || !d.Expandable {
 		t.Fatalf("incorrect group: %+v", d)
 	}

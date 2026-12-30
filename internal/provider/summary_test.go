@@ -28,7 +28,7 @@ func TestValidGroups(t *testing.T) {
 		}
 		data := envelope(string(raw), "stop")
 		withoutUsage := strings.Replace(data, `"usage":{"prompt_tokens":71,"completion_tokens":42,"total_tokens":113},`, "", 1)
-		result, err := decodeResponse([]byte(withoutUsage), n)
+		result, err := overview.decodeResponse([]byte(withoutUsage), n)
 		if err != nil || result.Usage != nil || !reflect.DeepEqual(result.Groups, groups) {
 			t.Fatalf("result %+v, err %v", result, err)
 		}
@@ -68,7 +68,7 @@ func TestInvalidGroupsKeepUsage(t *testing.T) {
 		checkFailure(t, strings.Replace(envelope(one, "stop"), `"role"`, extra+`,"role"`, 1), errResponse)
 	}
 	for _, bad := range []string{`{"choices":[]}`, `{"error":"private reply"}`, "<html>private reply</html>"} {
-		if got, err := decodeResponse([]byte(bad), 1); err != errResponse || got.Groups != nil || got.Usage != nil {
+		if got, err := overview.decodeResponse([]byte(bad), 1); err != errResponse || got.Groups != nil || got.Usage != nil {
 			t.Fatal("malformed response accepted")
 		}
 	}
@@ -76,7 +76,7 @@ func TestInvalidGroupsKeepUsage(t *testing.T) {
 
 func checkFailure(t *testing.T, data string, want error) {
 	t.Helper()
-	got, err := decodeResponse([]byte(data), 1)
+	got, err := overview.decodeResponse([]byte(data), 1)
 	if err != want || got.Groups != nil || got.Usage == nil || got.Usage.Total != 113 {
 		t.Fatalf("invalid reply should yield %v with usage, got %v, result %+v", want, err, got)
 	}
@@ -91,14 +91,14 @@ func TestCoverageRules(t *testing.T) {
 		for _, ids := range parts {
 			groups = append(groups, Group{Title: "a", Impact: "b", IDs: ids})
 		}
-		if validGroups(groups, 5) {
+		if overview.validGroups(groups, 5) {
 			t.Errorf("accepted invalid partitions %v", parts)
 		}
 	}
 }
 
 func TestUsage(t *testing.T) {
-	for _, u := range []*tokenUsage{nil, {}, {Prompt: -1}, {Completion: -1}, {Total: -1}} {
+	for _, u := range []*tokenUsage{nil, {}, {Prompt: -1}, {Completion: -1}, {Total: -1}, {Total: 1_000_000_001}} {
 		if u.usage() != nil {
 			t.Error("invalid usage should be unknown")
 		}

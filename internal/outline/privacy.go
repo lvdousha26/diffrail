@@ -83,3 +83,27 @@ func Redact(text string) string {
 		return prefix + redacted
 	})
 }
+
+// A field name, token prefix or value can straddle two adjacent records.
+// Match across that boundary before sampling or emitting the next piece.
+// Keep unrelated code after a closing quote intact. When a value reaches the
+// end of a second piece, mask further fragments of the same physical line.
+func redactContinuation(previous, text string) (string, bool) {
+	pair, cut := previous+text, len(previous)
+	for _, pattern := range []*regexp.Regexp{assignment, authHeader, prefixedKey} {
+		for _, m := range pattern.FindAllStringSubmatchIndex(pair, -1) {
+			if m[0] >= cut || m[1] <= cut {
+				continue
+			}
+			if pattern == assignment && envLookup.MatchString(pair[m[3]:m[1]]) {
+				continue
+			}
+			prefix := cut
+			if len(m) > 2 {
+				prefix = max(prefix, m[3])
+			}
+			return pair[cut:prefix] + redacted + pair[m[1]:], m[1] == len(pair)
+		}
+	}
+	return text, false
+}

@@ -100,7 +100,7 @@ kbd {
 }
 #options { width: 242px; padding: 9px 15px; inset: 48px 13px auto auto; margin: 0 }
 #options label { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0 }
-#options select { width: 105px; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--paper) }
+#options select { width: 126px; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--paper) }
 select option { color: var(--ink); background: var(--paper) }
 
 /* File rail */
@@ -216,7 +216,7 @@ code { display: block; overflow: hidden; font: inherit; min-width: 0; padding: 0
   height: var(--row); font-size: 12px; line-height: calc(var(--row) - 2px); border-block: 1px solid var(--hunk-edge);
   padding-left: 16px; background: var(--hunk); color: var(--hunk-text); white-space: pre; text-overflow: ellipsis; overflow: hidden;
 }
-.hunk.current { box-shadow: inset 3px 0 var(--accent) }
+.hunk.current { color: var(--accent); font-weight: 550 }
 .wrap .hunk { height: 30px; line-height: 28px }
 #viewer.changing { opacity: .45; pointer-events: none }
 #message { margin: auto; display: grid; justify-items: center; gap: 8px; text-align: center; max-width: min(520px,90%); padding: 15px; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap }

@@ -1,0 +1,160 @@
+// Package full prepares a complete review locally, then sends at most one
+// bounded model request for each explicit step from the browser.
+package full
+
+import (
+	"bytes"
+	"compress/flate"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/lvdousha26/diffrail/internal/outline"
+	"github.com/lvdousha26/diffrail/internal/provider"
+	"github.com/lvdousha26/diffrail/internal/review"
+)
+
+const (
+	batchBytes = 24 << 10
+	maxPacked  = 32 << 20
+	maxBlocks  = 32768
+)
+
+var ErrLimit = errors.New("too many changes for full review")
+
+// Pack the redacted evidence in memory. Never create a spool file containing
+// source code. A completed request releases its batch immediately.
+type packet struct {
+	data  []byte
+	nodes []*Node
+	cost  int
+}
+
+func (p packet) unpack() ([]provider.Item, error) {
+	reader := flate.NewReader(bytes.NewReader(p.data))
+	defer reader.Close()
+	var items []provider.Item
+	// A JSON control character takes at most six encoded bytes.
+	err := json.NewDecoder(io.LimitReader(reader, 256<<10)).Decode(&items)
+	if err != nil || len(items) != len(p.nodes) {
+		return nil, errors.New("invalid local batch")
+	}
+	return items, nil
+}
+
+type scan struct {
+	level                    []*Node
+	queue                    []packet
+	packed, estimate, reused int
+	items                    []provider.Item
+	nodes                    []*Node
+	size                     int
+}
+
+func (s *scan) flush(j *Job) error {
+	if len(s.items) == 0 {
+		return nil
+	}
+	cost, err := j.client.Estimate(j.lang, s.items, false)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if j.writer == nil {
+		j.writer, err = flate.NewWriter(&buf, flate.BestSpeed)
+		if err != nil {
+			return err
+		}
+	} else {
+		j.writer.Reset(&buf)
+	}
+	if err := json.NewEncoder(j.writer).Encode(s.items); err != nil {
+		return err
+	}
+	if err := j.writer.Close(); err != nil {
+		return err
+	}
+	s.packed += buf.Len()
+	if s.packed > maxPacked {
+		return ErrLimit
+	}
+	s.estimate += cost
+	s.queue = append(s.queue, packet{data: buf.Bytes(), nodes: s.nodes, cost: cost})
+	s.nodes, s.items, s.size = nil, nil, 0
+	return nil
+}
+
+func (s *scan) add(j *Job, block outline.Block) error {
+	if len(s.level) >= maxBlocks {
+		return ErrLimit
+	}
+	n := &Node{Detail: block.Detail, scope: block.Scope, key: block.Key}
+	s.level = append(s.level, n)
+	// The last completed tree survives churn in the general FIFO cache.
+	if r := j.prior.leaves[n.key]; r != nil {
+		n.Title, n.Impact = r.title, r.impact
+	} else if groups := j.memo.get(n.key); groups != nil {
+		n.Title, n.Impact = groups[0].Title, groups[0].Impact
+	}
+	if n.Title != "" {
+		s.reused++
+		return nil
+	}
+	item := block.Item
+	size := len(item.Label) + len(item.Evidence)
+	if len(s.items) == provider.MaxItems || s.size+size > batchBytes {
+		if err := s.flush(j); err != nil {
+			return err
+		}
+	}
+	item.ID = len(s.items) + 1
+	s.nodes = append(s.nodes, n)
+	s.items = append(s.items, item)
+	s.size += size
+	return nil
+}
+
+// Plan works a few files at a time so a large repository can outlive one
+// HTTP request. Calling Plan again after a pause only synchronizes progress.
+func (j *Job) Plan(ctx context.Context, repo *review.Repo, mode string, files []review.File) (Progress, error) {
+	if j.ready {
+		return j.progress("ready"), nil
+	}
+	start := time.Now()
+	for j.Scanned < len(files) {
+		// The scan is append-only. Commit its new slice lengths only after
+		// the entire file passes Git's revision and UTF-8 checks.
+		next := j.scan
+		err := outline.WalkBlocks(ctx, repo, mode, files[j.Scanned], func(b outline.Block) error {
+			return next.add(j, b)
+		})
+		switch {
+		case errors.Is(err, review.ErrNotText):
+			j.Skipped++
+		case err != nil:
+			return Progress{}, err
+		default:
+			j.scan = next
+			j.Files++
+		}
+		j.Scanned++
+		j.Total = len(j.level)
+		j.Covered, j.Reused = j.reused, j.reused
+		if j.Scanned < len(files) && time.Since(start) >= 400*time.Millisecond {
+			return j.progress("scan"), nil
+		}
+	}
+	if err := j.flush(j); err != nil {
+		return Progress{}, err
+	}
+	j.writer = nil
+	j.reuse()
+	if err := j.prepare(); err != nil {
+		return Progress{}, err
+	}
+	j.Estimate = j.estimate + j.mergeEstimate()
+	j.ready = true
+	return j.progress("ready"), nil
+}

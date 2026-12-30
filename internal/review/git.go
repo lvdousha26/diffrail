@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -54,6 +55,23 @@ type File struct {
 // file has known zero counts, while a large untracked file is not read.
 func (f File) HasStats() bool { return f.hasStats }
 
+var rawModes = regexp.MustCompile(`^:([0-7]{6}) ([0-7]{6})(?: |$)`)
+
+// Modes returns the source and destination Git modes, or empty strings
+// when unavailable. A missing side of a creation or deletion is 000000.
+func (f File) Modes() (oldMode, newMode string) {
+	if f.Status == "?" {
+		if f.worktree == nil || !f.worktree.Mode().IsRegular() {
+			return "", ""
+		}
+		return "000000", workFileMode(f.worktree.Mode())
+	}
+	if fields := rawModes.FindStringSubmatch(f.header); fields != nil {
+		return fields[1], fields[2]
+	}
+	return "", ""
+}
+
 // CanSummarize excludes known binary files, symlinks and gitlinks. For
 // large files, WalkChanges still checks the encoding as it reads.
 func (f File) CanSummarize() bool {
@@ -64,13 +82,8 @@ func (f File) CanSummarize() bool {
 		(f.worktree == nil || !f.worktree.Mode().IsRegular()) {
 		return false
 	}
-	for field := range strings.FieldsSeq(f.header) {
-		switch field {
-		case ":120000", "120000", ":160000", "160000":
-			return false
-		}
-	}
-	return true
+	oldMode, newMode := f.Modes()
+	return oldMode != "120000" && newMode != "120000" && oldMode != "160000" && newMode != "160000"
 }
 
 // Current checks for edits made between listing a file and reading it. Git's

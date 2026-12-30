@@ -1,20 +1,15 @@
 // Exercise both loading modes against a synthetic repository and a loopback
 // model. No provider account, real key, browser extension or paid calls.
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
-const { once } = require('node:events');
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
 const test = require('node:test');
-const { runBrowser } = require('./harness.cjs');
+const { runModelBrowser } = require('./harness.cjs');
 
 function fixture(dir) {
   for (let n = 1; n <= 7; n++) {
     fs.writeFileSync(path.join(dir, '0' + n + '.js'), 'emit(' + n + ')\n');
   }
-  fs.writeFileSync(path.join(dir, '.env'), 'LOCAL_ONLY=private-marker\n');
-  fs.writeFileSync(path.join(dir, 'binary.dat'), '\0binary-marker\n');
   const large = path.join(dir, 'generated.txt');
   fs.writeFileSync(large, 'first-marker\n' +
     'add a generated entry with a descriptive label\n'.repeat(100000) + 'last-marker\n');
@@ -26,19 +21,15 @@ function reply(items, number) {
   // Both halves have descendants. An accidental recursive prefetch would
   // issue more calls than the two immediately below the first screen.
   const middle = Math.ceil(items.length / 2);
-  const groups = [items.slice(0, middle), items.slice(middle)].filter(part => part.length).map((part, i) => ({
+  return [items.slice(0, middle), items.slice(middle)].filter(part => part.length).map((part, i) => ({
     ids: part.map(item => item.id),
     title: 'Edit ' + number + '.' + (i + 1),
     impact: 'Callers see <b data-probe>new behavior</b>.',
   }));
-  return JSON.stringify({
-    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ groups }) } }],
-    usage: { prompt_tokens: 101, completion_tokens: 23, total_tokens: 124 },
-  });
 }
 
 async function review(page, large, mock) {
-  const { endpoint, key, calls, server } = mock;
+  const { endpoint, key, calls, count } = mock;
   const click = selector => page.locator(selector).click();
   const topics = page.locator('.topic');
   const visible = n => topics.filter({ hasText: 'Edit ' + n + '.1' }).waitFor();
@@ -50,25 +41,9 @@ async function review(page, large, mock) {
     await Promise.all([page.waitForResponse('**/api/files?mode=all&force=1'), click('#refresh')]);
     await page.locator('#refresh.busy').waitFor({ state: 'hidden' });
   }
-  const count = n => {
-    assert.equal(calls.length, n, 'unexpected model call count');
-    for (const call of calls) {
-      assert.equal(call.url, '/v1/chat/completions');
-      assert.equal(call.model, 'local-mock');
-      assert.ok(call.authorized);
-      assert.ok(!call.body.includes(key));
-      assert.doesNotMatch(call.body, /private-marker|binary-marker|\.env|binary\.dat/);
-    }
-  };
   const largeFile = page.locator('#files .file').filter({ hasText: 'generated.txt' });
-  // Refuse any test configuration that could contact a real endpoint.
   let release;
-  const pause = new Promise(resolve => { release = resolve; });
-  await page.route(new URL('/api/ai/start', page.url()).href, async route => {
-    const { baseUrl, session } = route.request().postDataJSON();
-    await pause;
-    return baseUrl === endpoint || (!baseUrl && session) ? route.continue() : route.abort();
-  });
+  mock.pause = new Promise(resolve => { release = resolve; });
   // Oversized files must remain readable offline. Leaving the full-width
   // reader via the file rail must reveal the newly selected patch.
   await largeFile.click();
@@ -136,11 +111,7 @@ async function review(page, large, mock) {
 
   // Hold the first child request open. Stop must interrupt it and discard
   // the queued sibling, even while the panel stays open.
-  mock.hold = true;
-  const watch = (target, event) => once(target, event, { signal: AbortSignal.timeout(10000) });
-  const [[response]] = await Promise.all([watch(server, 'blocked'), click('#ai-prefetch')]);
-  await Promise.all([watch(response, 'close'), click('#ai-stop')]);
-  mock.hold = false;
+  await mock.stopDuring(() => click('#ai-prefetch'));
   await click('#ai-demand');
   await click('#ai-close');
   count(4);
@@ -158,6 +129,12 @@ async function review(page, large, mock) {
   assert.ok(Buffer.byteLength(JSON.stringify(samples)) < 32000);
   assert.match(samples[0].evidence, /first-marker/);
   assert.match(samples.at(-1).evidence, /last-marker/);
+  await topics.first().hover();
+  const excerpt = page.locator('#patch .hover-lines .source-line').filter({ hasText: 'first-marker' });
+  await excerpt.waitFor();
+  await excerpt.hover();
+  await page.locator('.topic.linked').first().waitFor();
+  count(5);
   await source(0);
   await lines('first-marker');
   await click('#ai-next-page');
@@ -210,34 +187,5 @@ async function review(page, large, mock) {
   count(6);
 }
 
-test('summarize a large diff on demand or one level ahead in Chromium', async () => {
-  const mock = { calls: [], key: randomUUID() };
-  const server = mock.server = http.createServer((req, res) => {
-    let body = '';
-    req.setEncoding('utf8');
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try {
-        const { model, messages } = JSON.parse(body);
-        const { items } = JSON.parse(messages[1].content);
-        const authorized = req.headers.authorization === 'Bearer ' + mock.key;
-        mock.calls.push({ url: req.url, authorized, body, model, items });
-        if (mock.hold) return server.emit('blocked', res);
-        const response = reply(items, mock.calls.length);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(response);
-      } catch {
-        res.writeHead(400).end();
-      }
-    });
-  });
-  server.listen(0, '127.0.0.1');
-  try {
-    await once(server, 'listening');
-    mock.endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
-    await runBrowser(fixture, (page, large) => review(page, large, mock));
-  } finally {
-    server.close();
-    server.closeAllConnections();
-  }
-});
+test('summarize a large diff on demand or one level ahead in Chromium', () =>
+  runModelBrowser(fixture, reply, review));

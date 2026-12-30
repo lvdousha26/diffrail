@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lvdousha26/diffrail/internal/full"
 	"github.com/lvdousha26/diffrail/internal/outline"
 	"github.com/lvdousha26/diffrail/internal/provider"
 	"github.com/lvdousha26/diffrail/internal/review"
@@ -30,27 +31,39 @@ type summarySession struct {
 	cancel          context.CancelFunc
 	expiry          *time.Timer
 	lastUse         time.Time
+	memo            *full.Memo
+	quick           *quickMemo
+	root            *summaryNode
+	job             *full.Job
+	operation       sync.Mutex
 
 	mu    sync.Mutex
 	nodes map[string]*summaryNode
 }
 
 type summaryNode struct {
+	depth      int
+	pages      map[int][]topic
+	pageCount  int
 	scope      outline.Scope
 	expandable bool
 	busy       bool
 	groups     []topic
+	sources    []outline.Scope
+	children   []*full.Node
 }
 
 type topic struct {
 	outline.Detail
-	ID     string   `json:"id"`
-	Title  string   `json:"title"`
-	Impact string   `json:"impact"`
-	Paths  []string `json:"paths,omitempty"`
+	ID     string     `json:"id"`
+	Title  string     `json:"title"`
+	Impact string     `json:"impact"`
+	Paths  []string   `json:"paths,omitempty"`
+	Ranges [][][4]int `json:"ranges,omitempty"`
 }
 
 const sessionLifetime = 30 * time.Minute
+const maxTopicDepth = 4
 
 func (ss *summarySessions) remove(id string) {
 	if s := ss.entries[id]; s != nil {
@@ -95,6 +108,7 @@ type summaryConfig struct {
 	Tag     string `json:"tag"`
 	Path    string `json:"path"`
 	Lang    string `json:"lang"`
+	Full    bool   `json:"full"`
 }
 
 // startSummary only authorizes a scope. No model request is made here.
@@ -146,6 +160,10 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.client = previous.client
+		if s.lang == previous.lang && s.mode == previous.mode {
+			s.memo = previous.memo
+			s.quick = previous.quick
+		}
 		ss.remove(q.Session)
 	} else {
 		client, err := provider.New(q.BaseURL, q.Model, q.Key)
@@ -164,7 +182,17 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	id := rand.Text()
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.nodes = map[string]*summaryNode{"root": {scope: scope, expandable: true}}
+	s.root = &summaryNode{scope: scope, expandable: true}
+	s.nodes = map[string]*summaryNode{"root": s.root}
+	if s.quick == nil {
+		s.quick = &quickMemo{results: make(map[[32]byte][]provider.Group)}
+	}
+	if q.Full {
+		if s.memo == nil {
+			s.memo = &full.Memo{}
+		}
+		s.job = full.New(s.client, s.lang, skipped, s.memo, s.path)
+	}
 	s.expiry = time.AfterFunc(sessionLifetime, func() { ss.expire(id) })
 	ss.entries[id] = s
 	sendJSON(w, http.StatusOK, map[string]any{"session": id, "files": len(scope.Files), "skipped": skipped})
@@ -175,6 +203,8 @@ type summaryQuery struct {
 	Node    string `json:"node"`
 	File    int    `json:"file"`
 	Page    int    `json:"page"`
+	Cursor  *int   `json:"cursor"`
+	Budget  int    `json:"budget"`
 }
 
 // A writer touching another file must not cancel an in-flight single-file
@@ -202,7 +232,11 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	forget := r.URL.Path == "/api/ai/forget"
 	source := r.URL.Path == "/api/ai/source"
-	if q.Session == "" || (!forget && q.Node == "") || (!source && (q.File != 0 || q.Page != 0)) {
+	step := r.URL.Path == "/api/ai/step"
+	plan := r.URL.Path == "/api/ai/plan"
+	summarize := r.URL.Path == "/api/ai/summarize"
+	if q.Session == "" || (q.Node == "") != (plan || step || forget) || !source && q.File != 0 || !source && !summarize && q.Page != 0 ||
+		step != (q.Cursor != nil) || step && *q.Cursor < 0 || q.Budget < 0 || !step && q.Budget != 0 {
 		fail(w, http.StatusBadRequest, "invalid summary request")
 		return
 	}
@@ -219,6 +253,10 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer func() { stop(); cancel() }()
+	if plan || step {
+		a.fullReview(ctx, w, v, s, q)
+		return
+	}
 	s.mu.Lock()
 	node := s.nodes[q.Node]
 	s.mu.Unlock()
@@ -227,7 +265,14 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := node.scope
-	if !v.matches(s, &scope) {
+	if source && len(node.sources) != 0 {
+		if q.File < 0 || q.File >= len(node.sources) {
+			summaryError(w, outline.ErrPage)
+			return
+		}
+		scope, q.File = node.sources[q.File], 0
+	}
+	if !v.matchBranch(s, node, &scope) {
 		fail(w, http.StatusConflict, review.ErrStale.Error())
 		return
 	}
@@ -237,15 +282,37 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 			summaryError(w, err)
 			return
 		}
+		if len(node.sources) != 0 {
+			page.Files = len(node.sources)
+		}
 		sendJSON(w, http.StatusOK, page)
 		return
 	}
-	a.summarize(ctx, w, v, s, node, scope)
+	a.summarize(ctx, w, v, s, node, scope, q.Page)
 }
 
-func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *summarySession, node *summaryNode, scope outline.Scope) {
+func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *summarySession, node *summaryNode, scope outline.Scope, page int) {
 	// Never hold a view or session lock during a scan or provider request.
 	s.mu.Lock()
+	if node.depth == maxTopicDepth-1 && len(node.children) > 0 {
+		groups, pages, err := s.blockPage(node, page)
+		s.mu.Unlock()
+		if err != nil {
+			summaryError(w, err)
+			return
+		}
+		sendJSON(w, http.StatusOK, map[string]any{"groups": groups, "pages": pages, "cached": true})
+		return
+	}
+	if page != 0 {
+		s.mu.Unlock()
+		summaryError(w, outline.ErrPage)
+		return
+	}
+	if len(node.children) != 0 && node.groups == nil {
+		node.groups = s.topics(node.children, node.depth+1)
+		node.children = nil
+	}
 	switch {
 	case !node.expandable:
 		s.mu.Unlock()
@@ -254,6 +321,10 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 	case node.groups != nil:
 		s.mu.Unlock()
 		sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "cached": true})
+		return
+	case s.job != nil:
+		s.mu.Unlock()
+		summaryError(w, full.ErrNotReady)
 		return
 	case node.busy:
 		s.mu.Unlock()
@@ -273,40 +344,32 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		summaryError(w, err)
 		return
 	}
-	if !v.matches(s, nil) {
+	if !v.matchBranch(s, node, &scope) {
 		summaryError(w, review.ErrStale)
 		return
 	}
-	result, err := s.client.Summarize(ctx, s.lang, plan.Items())
+	result, cached, err := s.quickResult(ctx, plan.Items())
 	if err != nil {
 		sendJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "usage": result.Usage, "requested": true})
 		return
 	}
-	if !v.matches(s, nil) || ctx.Err() != nil {
-		sendJSON(w, http.StatusConflict, map[string]any{"error": review.ErrStale.Error(), "usage": result.Usage, "requested": true})
+	if !v.matchBranch(s, node, &scope) || ctx.Err() != nil {
+		sendJSON(w, http.StatusConflict, map[string]any{"error": review.ErrStale.Error(), "usage": result.Usage, "requested": !cached})
 		return
 	}
 	s.mu.Lock()
 	for _, g := range result.Groups {
 		scope, detail := plan.Combine(g.IDs)
 		id := rand.Text()
-		s.nodes[id] = &summaryNode{scope: scope, expandable: detail.Expandable}
+		depth := node.depth + 1
+		detail.Expandable = detail.Expandable && depth < maxTopicDepth && len(plan) > 1
+		s.nodes[id] = &summaryNode{scope: scope, depth: depth, expandable: detail.Expandable}
 		group := topic{Detail: detail, ID: id, Title: g.Title, Impact: g.Impact}
-		if detail.Files > 1 {
-			// Include a short, local path list for the file rail. Pick the
-			// largest edit among these as the topic's visible example.
-			size := -1
-			for _, f := range scope.Files[:min(provider.MaxItems, detail.Files)] {
-				group.Paths = append(group.Paths, f.Path)
-				if changes := f.Added + f.Deleted; changes > size {
-					group.Path, size = f.Path, changes
-				}
-			}
-		}
+		group.locate([]outline.Scope{scope})
 		node.groups = append(node.groups, group)
 	}
 	s.mu.Unlock()
-	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": false})
+	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": cached})
 }
 
 func summaryError(w http.ResponseWriter, err error) {
@@ -315,6 +378,8 @@ func summaryError(w http.ResponseWriter, err error) {
 		fail(w, http.StatusConflict, review.ErrStale.Error())
 	case errors.Is(err, outline.ErrPage):
 		fail(w, http.StatusBadRequest, outline.ErrPage.Error())
+	case errors.Is(err, full.ErrNotReady), errors.Is(err, full.ErrLimit):
+		fail(w, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, outline.ErrEmpty), errors.Is(err, review.ErrNotText):
 		fail(w, http.StatusUnprocessableEntity, outline.ErrEmpty.Error())
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

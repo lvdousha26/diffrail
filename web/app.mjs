@@ -1,9 +1,11 @@
-import { $, t, copy, readPref, remember, setupUI, language } from './ui.mjs';
-import { list, fileRequest } from './api.mjs';
+import { $, t, copy, readPref, remember, setupUI, toast } from './ui.mjs';
+import { list, fileRequest, post } from './api.mjs';
 import { Rail } from './rail.mjs';
 import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
 import { Summary } from './summary.mjs';
+import { HoverLinks } from './hover.mjs';
+import { updateCommits } from './commits.mjs';
 
 setupUI();
 const viewer = new Viewer(() => summary.source(), () => {
@@ -14,19 +16,47 @@ const rail = new Rail(file => {
   summary.leaveSource();
   select(file);
 });
+let returnToSummary = false;
 const editor = new Editor(async reopen => {
+  const restore = returnToSummary;
+  returnToSummary = false;
   await refresh(true);
+  returnToSummary ||= restore;
   if (reopen && active?.path === reopen) edit();
+  restoreSummary();
 });
 let mode = readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
-const summary = new Summary(() => ({ mode, snapshot, active }), async (path, line) => {
+const summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths));
+const links = new HoverLinks($('patch'), $('ai-content'), preview);
+summary.onRendered = () => {
+  const groups = !$('summary').hidden && summary.page === 'tree' ? summary.tree?.current.groups : null;
+  if (groups !== links.groups) viewer.clearExcerpt();
+  links.render(groups);
+};
+
+async function locate(path, line, signal) {
   const target = snapshot?.files.find(file => file.path === path);
   if (!target || editor.busy || editor.active) return;
   if (target !== active || loadingPatch) await select(target);
-  if (target !== active) return;
+  if (signal?.aborted || target !== active || loadingPatch || editor.busy || editor.active) return;
+  if (signal && !line) line = viewer.hunks[0]?.lines.find(l => l.kind !== 'context');
   viewer.locate(line);
   return viewer.oversized;
-}, () => rail.fit(), paths => rail.related(paths));
+}
+
+async function preview({ path, node, file, line }, signal) {
+  try {
+    if (!await locate(path, line, signal) || signal.aborted) return;
+    viewer.clearExcerpt();
+    const data = await post('ai/source', { session: summary.session, node: node.id, file, page: 0 }, signal);
+    if (!signal.aborted && data.path === active?.path && !loadingPatch) viewer.excerpt(data);
+  } catch (e) {
+    if (signal.aborted) return;
+    if (e.status === 409 || e.status === 410) summary.invalidate(e);
+    else toast(e.message);
+  }
+}
+
 $('mode').value = mode;
 let live = readPref('live', 'yes') !== 'no';
 let timer;
@@ -54,6 +84,7 @@ async function refresh(force, retryPatch = true) {
     if (request.signal.aborted) return;
     $('alert').hidden = true;
     if (!next) return;
+    updateCommits(next, mode);
     if (editor.active) {
       editor.check(next.files);
       // Preserve the selected version, even if the file has been removed.
@@ -101,6 +132,7 @@ async function select(file, restore = false, retry = true) {
   $('viewer').classList.remove('changing');
   $('review').disabled = false;
   active = file;
+  links.select(file?.path);
   summary.update();
   remember('path-' + mode, file?.path ?? '');
   rail.highlight(file?.path, !restore);
@@ -156,10 +188,19 @@ async function select(file, restore = false, retry = true) {
   }
 }
 
-function edit() {
+function restoreSummary() {
+  if (!returnToSummary || editor.active || editor.busy) return;
+  returnToSummary = false;
+  summary.open();
+}
+
+async function edit() {
   if (!active || $('edit').disabled || loadingPatch || editor.active || editor.busy) return;
-  summary.close();
-  editor.open(active, mode, viewer.editLine());
+  returnToSummary ||= !$('summary').hidden;
+  summary.close(true);
+  await editor.open(active, mode, viewer.editLine());
+  // Failed reads can leave us in the viewer without an editor close event.
+  restoreSummary();
 }
 
 $('mode').onchange = () => {
@@ -172,6 +213,7 @@ $('mode').onchange = () => {
   remember('mode', mode);
   loadingPatch?.abort();
   snapshot = null;
+  updateCommits(null);
   active = null;
   summary.update();
   $('tools').hidden = $('copy').hidden = true;
@@ -200,7 +242,7 @@ $('theme').onchange = () => {
   remember('theme', $('theme').value);
 };
 $('theme').onchange();
-$('lang').value = language;
+$('lang').value = readPref('lang', 'auto');
 $('lang').onchange = () => {
   remember('lang', $('lang').value);
   location.reload();

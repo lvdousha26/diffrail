@@ -35,6 +35,52 @@ type Scope struct {
 
 type span struct {
 	start, end int
+	lines      [4]int
+	hunk       bool
+}
+
+// Ranges maps the streamed records to inclusive old/new line intervals.
+// A missing side has two zeroes. Whole-file scopes have no intervals.
+func (s Scope) Ranges() [][4]int {
+	if len(s.spans) == 0 {
+		return nil
+	}
+	ranges := make([][4]int, len(s.spans))
+	for i, part := range s.spans {
+		ranges[i] = part.lines
+	}
+	return ranges
+}
+
+func (s *span) record(index int, c review.Change) {
+	if index == s.start {
+		s.hunk = c.Hunk
+	}
+	s.end = index + 1
+	s.include([4]int{c.Old, c.Old, c.New, c.New})
+}
+
+func (s *span) include(lines [4]int) {
+	for _, i := range [...]int{0, 2} {
+		if lines[i] != 0 && (s.lines[i] == 0 || lines[i] < s.lines[i]) {
+			s.lines[i] = lines[i]
+		}
+		s.lines[i+1] = max(s.lines[i+1], lines[i+1])
+	}
+}
+
+// Unchanged lines do not appear in the record stream. Even adjacent record
+// indices must stay separate at a hunk boundary to avoid selecting that gap.
+func appendSpan(parts []span, part span) []span {
+	if n := len(parts); n > 0 {
+		tail := &parts[n-1]
+		if part.start < tail.end || part.start == tail.end && !part.hunk {
+			tail.end = max(tail.end, part.end)
+			tail.include(part.lines)
+			return parts
+		}
+	}
+	return append(parts, part)
 }
 
 type Detail struct {
@@ -234,7 +280,7 @@ func fileLabel(f review.File) string {
 }
 
 // Use the same numbering for preparing model input and local evidence.
-func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forModel bool, visit func(int, review.Change)) error {
+func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forModel bool, visit func(int, review.Change) error) error {
 	f := s.Files[0]
 	idx, region := 0, 0
 	var previous string
@@ -246,13 +292,12 @@ func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forM
 		if forModel {
 			if !line.Continued {
 				hidden = false
-			} else if !hidden && strings.ContainsAny(previous, ":=") {
-				hidden = strings.HasSuffix(Redact(previous), redacted)
+			} else if hidden {
+				line.Text = redacted
+			} else {
+				line.Text, hidden = redactContinuation(previous, line.Text)
 			}
 			previous = line.Text
-			if hidden {
-				line.Text = redacted
-			}
 		}
 		n := idx
 		idx++
@@ -264,8 +309,7 @@ func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forM
 				return nil
 			}
 		}
-		visit(n, line)
-		return nil
+		return visit(n, line)
 	})
 	if err != nil {
 		return err
@@ -309,7 +353,7 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 		weight++
 		block = candidate{}
 	}
-	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) {
+	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) error {
 		boundary := line.Hunk
 		if region < len(scope.spans) && index >= scope.spans[region].end {
 			region++
@@ -327,7 +371,7 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 				text.WriteByte('\n')
 			}
 		}
-		block.scope.spans[0].end = index + 1
+		block.scope.spans[0].record(index, line)
 		if line.Old > 0 {
 			if !line.Continued {
 				block.detail.Deleted++
@@ -344,6 +388,7 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 		}
 		text.WriteString(line.Text)
 		text.WriteByte('\n')
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -367,12 +412,7 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 
 func join(a, b candidate) candidate {
 	for _, sp := range b.scope.spans {
-		tail := &a.scope.spans[len(a.scope.spans)-1]
-		if tail.end == sp.start {
-			tail.end = sp.end
-		} else {
-			a.scope.spans = append(a.scope.spans, sp)
-		}
+		a.scope.spans = appendSpan(a.scope.spans, sp)
 	}
 	a.detail.Added += b.detail.Added
 	a.detail.Deleted += b.detail.Deleted

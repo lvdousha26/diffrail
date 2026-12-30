@@ -19,12 +19,15 @@ var ErrNotText = errors.New("not a regular UTF-8 text file")
 // Change is an addition (New) or a deletion (Old), numbered from one.
 // Continued fragments belong to the preceding line. Hunk marks the first
 // change after a Git hunk header, with its function context in Header.
+// CRLF and NoNewline apply only to the last fragment of a line.
 type Change struct {
 	Old, New  int
 	Text      string
 	Header    string
 	Hunk      bool
 	Continued bool
+	CRLF      bool
+	NoNewline bool
 }
 
 // WalkChanges streams changes for a file returned by Scan. Each Text is at
@@ -82,11 +85,12 @@ func (r *Repo) walkNewFile(ctx context.Context, file File, visit func(Change) er
 	}
 	defer f.Close()
 	line := 0
-	return walkLines(ctx, io.LimitReader(f, file.worktree.Size()), func(text []byte, continued bool) error {
-		if !continued {
+	return walkLines(ctx, io.LimitReader(f, file.worktree.Size()), false, func(text []byte, c Change) error {
+		if !c.Continued {
 			line++
 		}
-		return visit(Change{New: line, Text: string(text), Continued: continued})
+		c.New, c.Text = line, string(text)
+		return visit(c)
 	})
 }
 
@@ -149,17 +153,16 @@ func readPatch(ctx context.Context, in *bufio.Reader, file File, visit func(Chan
 	var section, old, next, added, deleted int
 	var header string
 	var hunk bool
-	var change Change
-	err = walkLines(ctx, in, func(text []byte, continued bool) error {
-		if continued {
-			if change.Old == 0 && change.New == 0 {
+	var priorOld, priorNew int
+	err = walkLines(ctx, in, true, func(text []byte, change Change) error {
+		if change.Continued {
+			if priorOld == 0 && priorNew == 0 {
 				return nil
 			}
-			change.Header, change.Hunk = "", false
-			change.Continued, change.Text = true, string(text)
+			change.Old, change.New, change.Text = priorOld, priorNew, string(text)
 			return visit(change)
 		}
-		change = Change{}
+		priorOld, priorNew = 0, 0
 		switch {
 		case bytes.HasPrefix(text, []byte("diff --git ")):
 			section++
@@ -200,8 +203,9 @@ func readPatch(ctx context.Context, in *bufio.Reader, file File, visit func(Chan
 			next++
 			return nil
 		default:
-			return nil // Git's no-newline marker
+			return nil
 		}
+		priorOld, priorNew = change.Old, change.New
 		change.Text, change.Header, header = string(text[1:]), header, ""
 		change.Hunk, hunk = hunk, false
 		return visit(change)
@@ -217,21 +221,52 @@ func readPatch(ctx context.Context, in *bufio.Reader, file File, visit func(Chan
 
 var hunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@`)
 
-const fragmentSize = 4096
+const (
+	fragmentSize    = 4096
+	noNewlineMarker = "\\ No newline at end of file\n"
+)
 
-func walkLines(ctx context.Context, in io.Reader, visit func([]byte, bool) error) error {
+func walkLines(ctx context.Context, in io.Reader, patch bool, visit func([]byte, Change) error) error {
 	scanner := bufio.NewScanner(in)
-	scanner.Split(splitFragment)
+	var noNewline bool
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n := fragmentLength(data, atEOF)
+		if n == 0 {
+			return 0, nil, nil
+		}
+		token := data[:n]
+		noNewline = atEOF && n == len(data) && token[n-1] != '\n'
+		// Git adds a synthetic LF and a separate marker after a line with
+		// no terminator. Consume the marker with that line, even if it
+		// straddles a buffer boundary. Untracked file contents are literal.
+		if patch && token[n-1] == '\n' {
+			tail := data[n:]
+			if !atEOF && len(tail) < len(noNewlineMarker) && bytes.HasPrefix([]byte(noNewlineMarker), tail) {
+				return 0, nil, nil
+			}
+			if bytes.HasPrefix(tail, []byte(noNewlineMarker)) {
+				// A CR before Git's synthetic LF is literal data. When the
+				// preceding fragment is full, keep the CR for the next one.
+				if n == fragmentSize+2 {
+					return fragmentSize, token[:fragmentSize], nil
+				}
+				n += len(noNewlineMarker)
+				noNewline = true
+			}
+		}
+		return n, token, nil
+	})
 	continued := false
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		text, end := bytes.CutSuffix(scanner.Bytes(), []byte{'\n'})
-		if end {
-			text = bytes.TrimSuffix(text, []byte{'\r'})
+		change := Change{Continued: continued, NoNewline: noNewline}
+		if end && !noNewline {
+			text, change.CRLF = bytes.CutSuffix(text, []byte{'\r'})
 		}
-		if err := visit(text, continued); err != nil {
+		if err := visit(text, change); err != nil {
 			return err
 		}
 		continued = !end
@@ -244,20 +279,20 @@ func walkLines(ctx context.Context, in io.Reader, visit func([]byte, bool) error
 
 // Keep the delimiter so walkLines can distinguish a line ending from a
 // fragment boundary. Look ahead two bytes for CRLF at exactly 4096 bytes.
-func splitFragment(data []byte, atEOF bool) (int, []byte, error) {
+func fragmentLength(data []byte, atEOF bool) int {
 	if i := bytes.IndexByte(data[:min(len(data), fragmentSize+2)], '\n'); i >= 0 &&
 		(i <= fragmentSize || data[i-1] == '\r') {
-		return i + 1, data[:i+1], nil
+		return i + 1
 	}
 	if len(data) > fragmentSize+1 || atEOF && len(data) > fragmentSize {
 		n := fragmentSize
 		for n > fragmentSize-utf8.UTFMax+1 && !utf8.RuneStart(data[n]) {
 			n--
 		}
-		return n, data[:n], nil
+		return n
 	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
+	if atEOF {
+		return len(data)
 	}
-	return 0, nil, nil
+	return 0
 }

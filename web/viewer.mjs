@@ -1,4 +1,5 @@
 import { parsePatch, splitRows } from './diff.mjs';
+import { sourceLines, tr } from './summary-view.mjs';
 import { $, element, icon, t, copy, readPref, remember } from './ui.mjs';
 
 const patch = $('patch');
@@ -59,6 +60,7 @@ function paintText(line, syntax) {
 function cell(line, side, syntax) {
   if (!line) return element('div', 'cell gap');
   const el = element('div', 'cell ' + line.kind);
+  if (line.kind === 'del') el.dataset.old = line.old;
   const numbers = side === 'both' ? [line.old, line.new] : [line[side]];
   for (const n of numbers) el.append(element('span', 'ln', n));
   if (line.new != null && side !== 'old') {
@@ -110,7 +112,7 @@ export class Viewer {
     $('prev').onclick = () => this.jump(-1);
     $('next').onclick = () => this.jump(1);
     patch.onclick = e => {
-      const n = e.target.closest('.ln');
+      const n = e.target.closest('.cell > .ln');
       if (n && n.nextElementSibling?.classList.contains('sign') && n.parentNode.dataset.line) {
         copy(this.file.path + ':' + n.parentNode.dataset.line, 'Line reference copied');
       }
@@ -155,6 +157,7 @@ export class Viewer {
   }
 
   message(title, detail = '', glyph = 'diff') {
+    this.clearExcerpt();
     this.oversized = false;
     this.hunks = [];
     this.data = [];
@@ -181,7 +184,32 @@ export class Viewer {
     $('message').append(actions);
   }
 
+  // For oversized patches keep the topic list visible and show only the
+  // first local page in the code pane. The full reader stays available.
+  excerpt(data) {
+    this.clearExcerpt();
+    if (!this.oversized) return;
+    const lines = sourceLines(data);
+    lines.className = 'hover-lines';
+    const label = data.pages > 1 ? tr(`前 ${data.lines.length} 条改动 · 点击原文查看全部`,
+      `First ${data.lines.length} changes · Open Source to see all`) : t('Changed lines');
+    lines.prepend(element('div', 'hover-caption', label));
+    lines.querySelector('.source-line')?.classList.add('pointed');
+    $('message').hidden = true;
+    patch.hidden = false;
+    patch.append(lines);
+    patch.scrollTop = patch.scrollLeft = 0;
+  }
+
+  clearExcerpt() {
+    if (!this.oversized) return;
+    patch.querySelector('.hover-lines')?.remove();
+    patch.hidden = true;
+    $('message').hidden = false;
+  }
+
   load(file, raw, mode, head, restore) {
+    this.clearExcerpt();
     this.oversized = false;
     let count = 0;
     for (let i = 0; i < raw.length; i++) {

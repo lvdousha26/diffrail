@@ -8,6 +8,7 @@
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="summary.css">
+  <link rel="stylesheet" href="commits.css">
   <script src="app.mjs" type="module"></script>
 </head>
 <body>
@@ -25,9 +26,7 @@
       <button id="unified" data-tip="Unified" data-key="D"><i data-icon="unified"></i><span data-t="Unified"></span></button>
       <button id="split" data-tip="Split" data-key="D"><i data-icon="split"></i><span data-t="Split"></span></button>
     </div>
-    <button id="ai-toggle" class="quiet" data-tip="AI summary" aria-controls="summary" aria-expanded="false">
-      <i data-icon="outline"></i><span data-t="AI summary"></span>
-    </button>
+    <button id="ai-toggle" class="square" data-icon="outline" data-tip="Review by topic" aria-controls="summary" aria-expanded="false"></button>
     <button id="keys" class="square" data-icon="keys" data-tip="Shortcuts" data-key="?"></button>
     <button id="settings" class="square" data-icon="settings" data-tip="Settings" popovertarget="options"></button>
     <div id="options" popover>
@@ -38,6 +37,7 @@
         <option value="auto" data-t="System"></option><option value="light" data-t="Light"></option><option value="dark" data-t="Dark"></option>
       </select></label>
       <label><span data-t="Language"></span><select id="lang">
+        <option value="auto" data-t="Browser default"></option>
         <option value="en">English</option><option value="zh">简体中文</option>
       </select></label>
       <button id="ai-settings"><i data-icon="outline"></i><span data-t="AI settings"></span><i data-icon="right"></i></button>
@@ -98,6 +98,7 @@
         </div>
       </div>
       <div id="alert" role="alert" hidden></div>
+      <section id="commits" hidden></section>
       <div id="viewer">
         <div id="labels" hidden></div>
         <div id="patch" tabindex="0" data-tip="Diff"></div>
@@ -126,20 +127,33 @@
     <aside id="summary" aria-labelledby="ai-title" hidden>
       <div class="ai-head">
         <button id="ai-back" class="square" data-icon="left" data-tip="Back" hidden></button>
-        <b id="ai-title" data-t="AI summary"></b>
+        <b id="ai-title" data-t="AI settings"></b>
         <div class="spacer"></div>
         <button id="ai-config" class="square" data-icon="settings" data-tip="AI settings"></button>
         <button id="ai-close" class="square" data-icon="close" data-tip="Close"></button>
       </div>
       <div id="ai-controls">
         <span id="ai-scope"></span>
-        <div class="switch">
+        <div class="switch" id="ai-loading">
           <button id="ai-demand" data-t="On demand" aria-pressed="true"></button>
           <button id="ai-prefetch" data-t="Prefetch one level" aria-pressed="false"></button>
         </div>
       </div>
       <div id="ai-scroll">
+        <div id="ai-changes" hidden role="status">
+          <span id="ai-delta"></span>
+          <button id="ai-update" class="bordered" data-t="Update changes"></button>
+        </div>
+        <nav id="ai-trail" data-tip="Review history" hidden></nav>
         <section id="ai-setup">
+          <div class="ai-field">
+            <b data-t="Review method"></b>
+            <div class="switch">
+              <button id="ai-quick" data-t="Quick sample" aria-pressed="true"></button>
+              <button id="ai-full" data-t="Every block" aria-pressed="false"></button>
+            </div>
+          </div>
+          <p id="ai-cost"></p>
           <div class="ai-field">
             <b data-t="Scope"></b>
             <div class="switch">
@@ -158,12 +172,24 @@
             <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096">
           </label>
           <p class="ai-note"><i data-icon="lock"></i><span data-t="The key stays in memory and expires after 30 minutes of inactivity."></span></p>
-          <p class="ai-disclosure" data-t="Generating sends filenames and change excerpts to this provider. Check for secrets first."></p>
-          <p id="ai-cost"></p>
+          <p class="ai-disclosure" id="ai-disclosure"></p>
           <div id="ai-notice" role="status" hidden></div>
           <div class="ai-actions">
             <button id="ai-generate" class="solid" data-t="Generate summary"></button>
             <button id="ai-forget" data-t="Clear key" hidden></button>
+          </div>
+        </section>
+        <section id="full-panel" hidden>
+          <div id="full-stage" role="status"></div>
+          <p id="full-progress" hidden></p>
+          <progress id="full-bar" max="1"></progress>
+          <div id="full-details">
+            <div id="full-estimate"></div>
+            <label class="ai-field"><b data-t="Token budget"></b>
+              <input type="number" id="full-budget" min="1" max="1000000000" step="1" inputmode="numeric" autocomplete="off">
+            </label>
+            <p id="full-note"></p>
+            <button id="full-run" class="solid" hidden></button>
           </div>
         </section>
         <div id="ai-content" hidden></div>
@@ -171,6 +197,7 @@
       <div class="ai-footer" id="ai-footer">
         <span id="ai-usage" role="status"></span>
         <div class="spacer"></div>
+        <label id="ai-auto" hidden><input type="checkbox" id="ai-auto-update"><span data-t="Auto-update"></span></label>
         <button id="ai-stop" class="bordered" data-t="Stop" hidden></button>
       </div>
     </aside>

@@ -1,0 +1,75 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"sync"
+
+	"github.com/lvdousha26/diffrail/internal/outline"
+	"github.com/lvdousha26/diffrail/internal/provider"
+	"github.com/lvdousha26/diffrail/internal/review"
+)
+
+// Cache only the model's partition for identical redacted input. Always
+// bind it to fresh file handles and ranges. A credential, language or
+// comparison change starts a new memo.
+type quickMemo struct {
+	mu      sync.Mutex
+	results map[[32]byte][]provider.Group
+}
+
+func (s *summarySession) quickResult(ctx context.Context, items []provider.Item) (provider.Result, bool, error) {
+	key := sha256.New()
+	if err := json.NewEncoder(key).Encode(items); err != nil {
+		return provider.Result{}, false, err
+	}
+	hash := [32]byte(key.Sum(nil))
+	m := s.quick
+	m.mu.Lock()
+	cached := m.results[hash]
+	m.mu.Unlock()
+	if cached != nil {
+		return provider.Result{Groups: cached}, true, nil
+	}
+	result, err := s.client.Summarize(ctx, s.lang, items)
+	if err == nil {
+		m.mu.Lock()
+		if len(m.results) >= 1024 {
+			for k := range m.results {
+				delete(m.results, k)
+				break
+			}
+		}
+		m.results[hash] = result.Groups
+		m.mu.Unlock()
+	}
+	return result, false, err
+}
+
+// A sibling may have changed since this node was created. Never mix
+// revisions within the requested branch, even across noncontiguous spans.
+func (v *view) matchBranch(s *summarySession, node *summaryNode, scope *outline.Scope) bool {
+	if node == s.root || s.path != "" {
+		return v.matches(s, scope)
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, source := range node.sources {
+		for _, file := range source.Files {
+			if live, ok := v.files[file.Path]; !ok || live.Revision != file.Revision {
+				return false
+			}
+		}
+	}
+	current := make([]review.File, len(scope.Files))
+	for i, file := range scope.Files {
+		live, ok := v.files[file.Path]
+		if !ok || live.Revision != file.Revision {
+			return false
+		}
+		current[i] = live
+	}
+	scope.Files = current
+	return true
+}

@@ -28,6 +28,8 @@ type Line struct {
 	New       int    `json:"new"`
 	Text      string `json:"text"`
 	Continued bool   `json:"continued"`
+	CRLF      bool   `json:"crlf,omitempty"`
+	NoNewline bool   `json:"noNewline,omitempty"`
 }
 
 // Source returns original, unredacted records only to the local viewer.
@@ -39,11 +41,15 @@ func Source(ctx context.Context, r *review.Repo, mode string, scope Scope, file,
 	f := scope.Files[file]
 	p := Page{Path: f.Path, OldPath: f.OldPath, Status: f.Status, Files: len(scope.Files), Lines: []Line{}}
 	scope.Files = scope.Files[file : file+1]
-	err := walkRecords(ctx, r, mode, scope, false, func(_ int, line review.Change) {
+	err := walkRecords(ctx, r, mode, scope, false, func(_ int, line review.Change) error {
 		if p.Total/pageSize == page {
-			p.Lines = append(p.Lines, Line{Hunk: line.Hunk, Old: line.Old, New: line.New, Text: line.Text, Continued: line.Continued})
+			p.Lines = append(p.Lines, Line{
+				Hunk: line.Hunk, Old: line.Old, New: line.New, Text: line.Text,
+				Continued: line.Continued, CRLF: line.CRLF, NoNewline: line.NoNewline,
+			})
 		}
 		p.Total++
+		return nil
 	})
 	if errors.Is(err, review.ErrNotText) && p.Files > 1 && page == 0 {
 		// The representative scan may only discover a non-text sibling

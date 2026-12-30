@@ -29,20 +29,23 @@ Place options before the directory. The portable build needs no Go installation,
 
 ## Explore a large diff
 
-Open **AI summary** and enter an OpenAI-compatible Chat Completions base URL, model name and your API key. The model must support JSON mode. Enter a base such as `https://api.openai.com/v1` or a full endpoint ending in `/chat/completions`. Remote providers require HTTPS and a key. Loopback services can use HTTP and an empty key.
+Click the list icon (**Review by topic**) and enter an OpenAI-compatible Chat Completions base URL, model name and your API key. The model must support JSON mode. Enter a base such as `https://api.openai.com/v1` or a full endpoint ending in `/chat/completions`. Remote providers require HTTPS and a key. Loopback services can use HTTP and an empty key.
 
-Choose **Current file** or **All changes** and click **Generate summary**. All changes covers the selected Git comparison, including entries hidden by file or review filters. One request produces 2–4 topics, or one for a single candidate. Each title names the change and the next sentence explains its effect. Hover to find related files, click a title to split it into up to four subtopics, or choose **Source** to inspect the local changes.
+Choose **Current file** or **All changes**. The latter includes files hidden by filters. Expect two to four topics, or one for a single block. Each title names the change and the next sentence explains its effect.
+
+Hover over a changed line to highlight the corresponding topic. Pause over a topic to bring its code into view, preferring the current file. Click a title to drill down up to four levels. The breadcrumb takes you back to any ancestor. Hovering, going back and opening **Source** use local data only.
 
 | Mode | When requests run |
 | --- | --- |
-| On demand, the default | Load a new topic when you open it. Revisiting a topic reuses its result |
-| Prefetch one level | Prepare expandable children sequentially, up to four extra requests. Deeper prefetching waits until you open a child |
+| Quick sample · On demand (default) | **Generate summary** makes an initial request. Opening a new branch may make another. Each request uses up to 12 candidates and may miss changes |
+| Quick sample · Prefetch one level | Prepare expandable children sequentially, up to four extra requests. Deeper prefetching waits until you open a child |
+| Every block | **Estimate usage** scans locally. Set an optional budget and click **Summarize every block**. Batches return one short summary per block. Only those summaries go into subsequent merges. Page through the remaining blocks at level four |
 
-The footer counts requests and reported tokens for this tab. Hover over it for input and output totals. **Stop** interrupts the active request and drops pending work. The provider may still charge for requests already sent. Changes to the reviewed scope invalidate the summary without starting another request.
+**Coverage and cost**. Every block follows Git hunks, splitting large hunks about every 8 KiB. Before each batch, Diffrail checks reported usage plus the estimate for the next request against the budget. It estimates missing usage too. Actual charges can vary. The footer shows usage for this tab. **Stop** lets you resume in the same session. In-flight requests may still be billed. Coverage counts validated or reused blocks. Always verify model interpretations against the source. A run supports up to 32,768 blocks and 32 MiB of compressed pending input. Choose a narrower scope if you reach either limit.
 
-**Sampling and privacy**. Each request receives up to 12 locally prepared candidates. Broad changes use representative files from path ranges. Large files use excerpts from changed lines and hunks. Topics marked **Sampled** can miss details. Diffrail checks the grouping and source references. Verify model explanations against the code.
+**Updating a review**. Editing pauses review. After a save or external write, topics tied to changed files are marked out of date. Other branches remain available. Click **Update changes** to refresh. Every block reuses unchanged blocks and intact subtrees. Quick sample reuses groups for identical model inputs. Optional **Auto-update** sends fresh changes after about three quiet seconds with the panel visible. It can incur additional charges. Closing the panel disables it. The comparison follows HEAD. When a branch advances, a notice lists previously changed paths affected by the net commit diff. A history lookup timeout skips the notice.
 
-After you click Generate, the configured provider can receive filenames, added and deleted lines, some hunk headings and change counts from the selected scope. Diffrail skips known binary and common credential files and masks some credential formats. These filters can miss secrets. Check the content and use a trusted service. Diffrail keeps the key in memory and sends it to your provider for authentication. Clear it in AI settings, exit the process, or let the session expire after 30 idle minutes.
+**Privacy**. Generating a review can send filenames, added and deleted lines, hunk headings and counts to your chosen provider. Every block sends all eligible changes. Diffrail skips known binary and common credential files and masks some credential formats. Filters can miss secrets. Check the content and use a trusted service. The key and cache live in session memory. The key goes only to your provider. Clearing the key, reloading the page, quitting or 30 idle minutes ends the session. Changing the interface language reloads the page and changes the language of new summaries.
 
 ## Review a change
 
@@ -80,9 +83,8 @@ go vet ./...
 Use `diffrail.exe` as the output name on Windows. Frontend tests require Node.js. The browser tests also require Playwright and Chromium. Summary tests use temporary Git repositories and a local mock provider with no real credentials.
 
 ```sh
-node --test tests/diff.test.mjs tests/summary-tree.test.mjs
-node tests/browser.cjs ./diffrail
-node tests/summary.cjs ./diffrail
+node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
+node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 ```
 
 [MIT license](LICENSE)

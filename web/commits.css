@@ -1,0 +1,30 @@
+/* Keep the notice in the layout, above both the diff and the editor. */
+#commits {
+  display: flex; align-items: flex-start; flex: none; gap: 6px; padding: 2px 12px 2px 16px;
+  font-size: 12px; background: var(--rail-bg); border-bottom: 1px solid var(--edge);
+}
+#commits details { min-width: 0; flex: 1 }
+#commits summary {
+  display: flex; align-items: center; height: 30px; gap: 8px;
+  cursor: pointer; color: var(--muted); list-style: none; border-radius: 4px;
+}
+#commits summary::-webkit-details-marker { display: none }
+#commits svg { width: 15px; height: 15px }
+#commits summary svg:first-child, #commits summary:hover { color: var(--accent) }
+#commits details[open] summary svg:last-child { transform: rotate(180deg) }
+.commit-title { color: var(--ink); font-weight: 550; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.commit-state { color: var(--muted); white-space: nowrap }
+.commit-state::before { content: '·'; margin-right: 8px; color: var(--faint) }
+.commit-state:empty { display: none }
+.commit-paths {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr)); column-gap: 18px;
+  overflow: auto; max-height: min(26vh, 166px); padding: 0 8px 4px 23px; color: var(--muted);
+}
+.commit-paths code {
+  display: block; font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  margin: 3px 0 8px; color: var(--ink); unicode-bidi: plaintext;
+}
+@media (max-width: 520px) {
+  #commits { padding-inline: 8px }
+  #commits summary { gap: 5px }
+}

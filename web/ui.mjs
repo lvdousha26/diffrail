@@ -48,7 +48,12 @@ export function icon(name) {
 }
 
 const zh = {
-  'AI summary': 'AI 摘要', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
+  'Review by topic': '按主题查看改动', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
+  'Review method': '总结方式', 'Quick sample': '快速抽样', 'Every block': '逐块总结', 'Token budget': 'Token 预算',
+  'Update changes': '更新变化', 'Review history': '审阅路径', 'Auto-update': '自动更新',
+  'Browser default': '跟随浏览器', 'Estimate usage': '估算用量',
+  'too many changes for full review': '改动超过 32,768 块或压缩后超过 32 MiB，请选择单个文件或缩小比较范围。',
+  'full review is not ready': '请先完成本地估算。',
   Scope: '总结范围', 'Current file': '当前文件', 'API base URL': '接口地址', Model: '模型',
   'The key stays in memory and expires after 30 minutes of inactivity.': '密钥仅保留在内存中，闲置 30 分钟后失效。',
   'Generating sends filenames and change excerpts to this provider. Check for secrets first.': '生成时将把文件名和改动片段发到上方接口。请先检查是否包含敏感信息。',
@@ -111,7 +116,8 @@ export const readPref = (key, fallback) => {
 export function remember(key, value) {
   try { sessionStorage.setItem(key, value); } catch { /* Storage is optional. */ }
 }
-export const language = readPref('lang', navigator.language.startsWith('zh') ? 'zh' : 'en');
+const preference = readPref('lang', 'auto');
+export const language = ['zh', 'en'].includes(preference) ? preference : navigator.language.startsWith('zh') ? 'zh' : 'en';
 export const t = key => language === 'zh' ? zh[key] ?? key : key;
 
 export function setupUI() {

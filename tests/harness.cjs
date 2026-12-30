@@ -1,7 +1,10 @@
 // Run with Node, Playwright and Chromium after building the standalone binary.
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { once } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
@@ -74,4 +77,78 @@ async function runBrowser(fixture, review) {
   }
 }
 
-module.exports = { runBrowser };
+async function runModelBrowser(fixture, reply, review) {
+  const calls = [];
+  const key = randomUUID();
+  const mock = { calls, key };
+  const checkCalls = () => {
+    for (const call of calls) {
+      assert.equal(call.url, '/v1/chat/completions');
+      assert.equal(call.model, 'local-mock');
+      assert.ok(call.authorized);
+      assert.ok(!call.body.includes(key));
+      assert.doesNotMatch(call.body, /private-marker|binary-marker|\.env|binary\.dat/);
+    }
+  };
+  mock.count = n => {
+    assert.equal(calls.length, n, 'unexpected model call count');
+    checkCalls();
+  };
+  function modelFixture(dir, git) {
+    const data = fixture(dir, git);
+    fs.writeFileSync(path.join(dir, '.env'), 'LOCAL_ONLY=private-marker\n');
+    fs.writeFileSync(path.join(dir, 'binary.dat'), '\0binary-marker\n');
+    return data;
+  }
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const { model, messages } = JSON.parse(body);
+        const { items } = JSON.parse(messages[1].content);
+        const system = messages[0].content;
+        const authorized = req.headers.authorization === 'Bearer ' + key;
+        const interrupted = calls.length + 1 === mock.holdAt;
+        calls.push({ url: req.url, authorized, body, model, items, system, interrupted });
+        if (interrupted) return server.emit('blocked', res);
+        const groups = reply(items, calls.length, system);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ groups }) } }],
+          usage: { prompt_tokens: 101, completion_tokens: 23, total_tokens: 124 },
+        }));
+      } catch {
+        res.writeHead(400).end();
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    mock.endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
+    await runBrowser(modelFixture, async (page, data) => {
+      // Refuse any test configuration that could contact a real endpoint.
+      await page.route(new URL('/api/ai/start', page.url()).href, async route => {
+        const { baseUrl, session } = route.request().postDataJSON();
+        await mock.pause;
+        return baseUrl === mock.endpoint || (!baseUrl && session) ? route.continue() : route.abort();
+      });
+      mock.stopDuring = async (action, offset = 1, interrupt = () => page.locator('#ai-stop').click()) => {
+        const watch = (target, event) => once(target, event, { signal: AbortSignal.timeout(10000) });
+        mock.holdAt = calls.length + offset;
+        const [[response]] = await Promise.all([watch(server, 'blocked'), action()]);
+        await Promise.all([watch(response, 'close'), interrupt()]);
+        mock.count(mock.holdAt);
+      };
+      await review(page, data, mock);
+      checkCalls();
+    });
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+module.exports = { runBrowser, runModelBrowser };

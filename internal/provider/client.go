@@ -1,5 +1,5 @@
-// Package provider summarizes a bounded selection of diff excerpts with a
-// single OpenAI-compatible Chat Completions request. It never reads files.
+// Package provider summarizes excerpts, full blocks or prior summaries
+// with one Chat Completions request per batch. It never reads files.
 package provider
 
 import (
@@ -158,28 +158,84 @@ func validDNSName(name string) bool {
 	return hasLetter
 }
 
-func (c *Client) requestBody(lang string, items []Item) ([]byte, error) {
-	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems {
-		return nil, errInput
+type messages struct {
+	system, user string
+}
+
+func (op operation) prepare(lang string, items []Item) (messages, error) {
+	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems || op == merge && len(items) <= 4 {
+		return messages{}, errInput
 	}
 	var seen [MaxItems + 1]bool
 	for _, item := range items {
 		if item.ID < 1 || item.ID > len(items) || seen[item.ID] ||
 			len(item.Label)+len(item.Evidence) > maxItemBytes || strings.TrimSpace(item.Label) == "" ||
 			!utf8.ValidString(item.Label) || !utf8.ValidString(item.Evidence) {
-			return nil, errInput
+			return messages{}, errInput
 		}
 		seen[item.ID] = true
 	}
-	data, err := json.Marshal(map[string][]Item{"items": items})
-	if err != nil || len(data) > maxInputBytes {
-		return nil, errInput
+	// This nested JSON becomes the user message, never HTML. Keep common
+	// code operators like && and <= intact instead of paying for escapes.
+	var data strings.Builder
+	encoder := json.NewEncoder(&data)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string][]Item{"items": items}); err != nil {
+		return messages{}, errInput
+	}
+	user := strings.TrimSuffix(data.String(), "\n")
+	if len(user) > maxInputBytes {
+		return messages{}, errInput
+	}
+	return messages{op.instructions(lang, len(items)), user}, nil
+}
+
+// Estimate budgets a full batch locally, using the actual system prompt and
+// user JSON before HTTP escaping. Allow for two message wrappers and one
+// short JSON entry per possible output group. This is a heuristic, not a
+// billing cap. Tokenizers, hidden reasoning and actual output lengths vary.
+func (c *Client) Estimate(lang string, items []Item, merging bool) (int, error) {
+	op := blocks
+	if merging {
+		op = merge
+	}
+	prompt, err := op.prepare(lang, items)
+	if err != nil {
+		return 0, err
+	}
+	_, groups, _ := op.bounds(len(items))
+	perGroup := 70
+	if lang == "zh" {
+		perGroup = 90
+	}
+	return 20 + textTokens(prompt.system) + textTokens(prompt.user) + groups*perGroup, nil
+}
+
+func textTokens(text string) int {
+	// Allow three bytes per token for plain ASCII, two for denser
+	// punctuation and UTF-8. Accumulate in sixths to avoid floats.
+	units := 0
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		if ch == ' ' || ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' {
+			units += 2
+		} else {
+			units += 3
+		}
+	}
+	return (units + 5) / 6
+}
+
+func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, error) {
+	prompt, err := op.prepare(lang, items)
+	if err != nil {
+		return nil, err
 	}
 	body := map[string]any{
 		"model": c.model, "stream": false,
 		"messages": []map[string]string{
-			{"role": "system", "content": instructions(lang, len(items))},
-			{"role": "user", "content": string(data)},
+			{"role": "system", "content": prompt.system},
+			{"role": "user", "content": prompt.user},
 		},
 		"response_format": map[string]string{"type": "json_object"},
 	}
@@ -197,13 +253,27 @@ func (c *Client) requestBody(lang string, items []Item) ([]byte, error) {
 }
 
 // Summarize returns any reported usage even if the model's answer is invalid.
+func (c *Client) Summarize(ctx context.Context, lang string, items []Item) (Result, error) {
+	return c.send(ctx, overview, lang, items)
+}
+
+// SummarizeBlocks returns one short summary per block, sorted by item ID.
+func (c *Client) SummarizeBlocks(ctx context.Context, lang string, items []Item) (Result, error) {
+	return c.send(ctx, blocks, lang, items)
+}
+
+// Merge combines 5–12 summaries into 2–4 topics of at most four children.
+func (c *Client) Merge(ctx context.Context, lang string, items []Item) (Result, error) {
+	return c.send(ctx, merge, lang, items)
+}
+
 // Transport errors, provider messages and payloads may contain secrets, so
 // only local, stable error strings cross this boundary.
-func (c *Client) Summarize(ctx context.Context, lang string, items []Item) (Result, error) {
+func (c *Client) send(ctx context.Context, op operation, lang string, items []Item) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	body, err := c.requestBody(lang, items)
+	body, err := c.requestBody(op, lang, items)
 	if err != nil {
 		return Result{}, errInput
 	}
@@ -238,7 +308,7 @@ func (c *Client) Summarize(ctx context.Context, lang string, items []Item) (Resu
 	if len(data) > maxResponseBytes {
 		return Result{}, errors.New("AI response too large")
 	}
-	return decodeResponse(data, len(items))
+	return op.decodeResponse(data, len(items))
 }
 
 func requestError(ctx context.Context, err error) error {

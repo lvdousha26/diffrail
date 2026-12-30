@@ -1,15 +1,14 @@
 /* The reading pane shares the same spacing and colors as the file rail. */
-#ai-toggle { color: var(--ink); margin-right: 3px; font-size: 12.5px }
-#ai-toggle svg, #ai-settings svg:first-child { color: var(--accent) }
+#ai-toggle, #ai-settings svg:first-child { color: var(--accent) }
 #ai-toggle[aria-expanded=true] { background: var(--tint); color: var(--accent) }
 #ai-settings { border-top: 1px solid var(--edge); border-radius: 0; height: 39px; width: 100%; padding: 0; margin-top: 5px; color: var(--ink) }
 #ai-settings i:last-child { margin-left: auto }
 #ai-settings:hover:not(:disabled) { background: transparent; color: var(--accent) }
-#files .file.related { box-shadow: inset 3px 0 var(--accent); color: var(--accent) }
+#files .file.related .filename { color: var(--accent) }
 #workspace:has(#summary:not([hidden])) #rail { max-width: 24vw }
 .float-rail #workspace:has(#summary:not([hidden])) #rail { max-width: 92vw }
 #summary {
-  flex: none; width: clamp(376px, 29vw, 450px); border-left: 1px solid var(--edge);
+  flex: none; width: clamp(398px, 36vw, 700px); border-left: 1px solid var(--edge);
   display: flex; flex-direction: column; background: var(--paper); min-width: 0;
 }
 #summary.wide { flex: 1; border: 0 }
@@ -22,9 +21,13 @@
 #ai-controls { min-height: 54px; padding: 9px 18px; justify-content: space-between; border-bottom: 1px solid var(--edge); color: var(--muted) }
 #ai-scope, .topic-meta>:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 #ai-scope { font-size: 12px; font-variant-numeric: tabular-nums }
+.ai-head #ai-controls { flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0 }
+.ai-head #ai-controls + .spacer { display: none }
+.ai-head #ai-scope { color: var(--ink); font-size: 13px; font-weight: 600 }
 #summary .switch { margin-right: 0; flex-shrink: 0 }
 #ai-scroll { overflow-y: auto; overflow-x: hidden; flex: 1; overscroll-behavior: contain }
-#ai-setup { padding: 20px; line-height: 1.55; max-width: 500px; margin: auto }
+#ai-setup, #full-panel { padding: 20px 24px; line-height: 1.55; max-width: 580px; margin: auto }
+#ai-setup #ai-controls { border: 0; min-height: 0; margin: -8px 0 10px; padding: 0 }
 .ai-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px }
 .ai-field b { font-size: 12.5px }
 .ai-field .switch button { flex: 1; height: 29px; font-size: 13px }
@@ -38,35 +41,57 @@
 #ai-selected, .ai-note, .ai-disclosure, #ai-cost, #ai-notice { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
 .ai-note { align-items: flex-start; margin: -7px 0 15px; gap: 5px }
 .ai-note svg { width: 13px; height: 13px; margin-top: 3px }
-.ai-disclosure { margin: 0; padding-top: 14px; border-top: 1px solid var(--edge) }
-#ai-cost { margin: 2px 0 15px }
+.ai-disclosure { margin: 0 0 14px; padding-top: 14px; border-top: 1px solid var(--edge) }
+#ai-cost { margin: -5px 0 17px }
 #ai-notice { color: var(--ink); margin: 0 0 12px }
 .ai-actions { gap: 10px }
 .ai-actions button { height: 35px; padding: 0 14px }
 #ai-generate { flex: 1 }
 #ai-forget { color: var(--muted); padding: 0 5px }
+#full-stage { font-weight: 600; font-size: 18px; overflow-wrap: anywhere }
+#full-progress, #full-note { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin: 8px 0 14px }
+#full-bar { display: block; width: 100%; height: 5px; accent-color: var(--accent); margin: 14px 0 20px }
+#full-estimate { color: var(--ink); font-size: 15px; margin-bottom: 22px; font-variant-numeric: tabular-nums }
+#full-run { height: 38px; width: 100% }
+#full-panel.compact { max-width: none; margin: 0; padding: 9px 22px; border-bottom: 1px solid var(--edge) }
+#full-panel.compact #full-progress { font-size: 12px; margin: 0 }
 #ai-content { padding: 0 18px 12px }
 .topic-parent { margin: 0 -18px; padding: 14px 18px; background: var(--rail-bg); border-bottom: 1px solid var(--edge); overflow-wrap: anywhere }
 .topic-parent b { font-size: 14px; line-height: 1.5 }
-.topics { list-style: none; margin: 0; padding: 0 }
-.topic { padding: 17px 0 13px; border-bottom: 1px solid var(--edge) }
-.topic:last-child { border-bottom-color: transparent }
+.topics { list-style: none; margin: 0; padding: 12px 0 }
+.topic {
+  position: relative; padding: 20px 13px 17px; margin: 0 -4px;
+  transition: box-shadow .16s, transform .16s, background-color .16s; border-radius: 12px;
+  scroll-margin-block: 14px;
+}
+.topic + .topic::before {
+  content: ""; position: absolute; inset: 0 12px auto; height: 1px; background: var(--edge);
+}
+.topic.linked, .topic:focus-within {
+  z-index: 1; background: var(--paper); transform: translateY(-2px) scale(1.018);
+  box-shadow: 0 4px 18px light-dark(#2428491b,#0006), 0 1px 4px light-dark(#2428490d,#0003);
+}
+.topic:is(.linked,:focus-within)::before, .topic:is(.linked,:focus-within) + .topic::before { opacity: 0 }
+.topic.linked b, .topic.linked .drill i { color: var(--accent) }
+@media (prefers-reduced-motion: reduce) {
+  .topic, .topic.linked, .topic:focus-within { transition: none; transform: none }
+}
 .topic .drill {
-  display: grid; grid-template-columns: 21px minmax(0,1fr) 17px; gap: 9px; width: calc(100% + 16px);
+  display: grid; grid-template-columns: 23px minmax(0,1fr) 17px; gap: 11px; width: calc(100% + 16px);
   margin: -7px -8px 0; height: auto; align-items: start; padding: 7px 8px;
   text-align: left; white-space: normal; user-select: text; line-height: 1.5; color: var(--ink);
 }
-.topic .drill:hover { background: var(--rail-bg) }
+.topic .drill:hover:not(:disabled) { background: transparent }
 .topic .drill:hover b, .topic .drill:hover i, .topic .drill:focus-visible b { color: var(--accent) }
-.ordinal { font: 600 12px/22px var(--mono); letter-spacing: -.3px; color: var(--accent) }
+.ordinal { font: 600 14px/27px var(--mono); letter-spacing: -.3px; color: var(--accent) }
 .topic-copy { overflow-wrap: anywhere }
-.topic-copy b { font-size: 15px; font-weight: 620; line-height: 1.5; letter-spacing: -.12px }
-.impact { display: block; font-size: 13px; line-height: 1.65; font-weight: 400; color: var(--muted); margin-top: 4px; text-wrap: pretty }
+.topic-copy b { font-size: clamp(17px, 1.2vw, 20px); font-weight: 640; line-height: 1.45; letter-spacing: -.16px; text-wrap: pretty }
+.impact { display: block; font-size: clamp(14px, 1vw, 16px); line-height: 1.65; font-weight: 400; color: var(--muted); margin-top: 7px; text-wrap: pretty }
 .drill i { color: var(--faint); margin-top: 3px }
-.topic-meta { padding-left: 30px; gap: 10px; font-size: 11.5px; color: var(--muted); min-height: 24px }
+.topic-meta { padding-left: 34px; gap: 10px; font-size: 12.5px; color: var(--muted); min-height: 26px; margin-top: 4px }
 .topic-meta .mono { font-family: var(--mono) }
 .topic-meta .multi { flex: none; margin-left: -5px }
-.topic-meta .stats { flex: none; font-size: 11.5px }
+.topic-meta .stats { flex: none; font-size: 12px }
 .topic-meta .sample { flex: none; color: var(--muted); text-decoration: underline dotted var(--border); text-underline-offset: 3px }
 .source { margin-right: -5px; height: 24px; font-size: 12px; padding: 0 6px; gap: 4px }
 .source:hover:not(:disabled) { color: var(--accent); background: var(--tint) }
@@ -76,7 +101,24 @@
 .topic-error { display: block; margin: 5px 0 0 30px }
 .ai-footer { flex: none; min-height: 36px; padding: 4px 15px 4px 18px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--edge); background: var(--rail-bg); font-variant-numeric: tabular-nums }
 #ai-stop { height: 26px; font-size: 12px }
-.pointed { outline: 2px solid var(--accent); outline-offset: -2px; position: relative; z-index: 1 }
+#ai-auto { display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer }
+#summary #ai-auto input { accent-color: var(--accent); margin: 0; padding: 0; height: 14px; width: 14px; cursor: pointer }
+#ai-changes, #ai-trail, .outdated { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 12px }
+#ai-changes, #ai-trail { border-bottom: 1px solid var(--edge); padding: 5px 18px }
+#ai-changes { justify-content: space-between; background: var(--hunk); color: var(--hunk-text) }
+#ai-update { color: var(--accent); font-size: 12px; height: 28px }
+#ai-trail { overflow: hidden; color: var(--faint); gap: 0 }
+#ai-trail button { min-width: 0; display: block; flex: 0 1 auto; padding: 0 5px; overflow: hidden; text-overflow: ellipsis; height: 26px }
+#ai-trail button:first-child { color: var(--accent); flex: none }
+#ai-trail button + button::before { content: '›'; color: var(--faint); margin-right: 8px }
+.outdated { padding: 14px 8px; color: var(--muted); justify-content: space-between; gap: 12px }
+.outdated b { overflow-wrap: anywhere; font-size: 14px; font-weight: 500 }
+.outdated span { color: var(--faint); flex: none }
+.outdated + .outdated { border-top: 1px solid var(--edge) }
+.pointed .ln { font-weight: 700; text-decoration: underline; text-underline-offset: 3px }
+#patch :is(.cell,.source-line).linked.add { background-color: color-mix(in srgb, var(--add) 56%, var(--pos)) }
+#patch :is(.cell,.source-line).linked.del { background-color: color-mix(in srgb, var(--del) 56%, var(--neg)) }
+#patch .linked .ln { font-weight: 700 }
 
 /* This local source view also works without a provider on oversized files. */
 .source-view { margin: 0 -18px }
@@ -86,7 +128,9 @@
 #summary .source-pages input { font-size: 12px; height: 26px; text-align: center; width: 60px; padding: 0 3px; appearance: textfield }
 .source-pages input::-webkit-inner-spin-button { appearance: none }
 .source-view button { width: 26px; height: 26px }
-#ai-lines { font: 12.5px/23px var(--mono); tab-size: 4; --row: 23px }
+#ai-lines, #patch .hover-lines { font: 12.5px/23px var(--mono); tab-size: 4; --row: 23px }
+#patch .hover-caption { font: 12px/1.5 var(--sans); padding: 8px 15px; color: var(--muted); background: var(--rail-bg); white-space: normal }
+.source-line .ending { color: var(--muted); font-size: 11px; margin-left: 10px }
 .wide #ai-lines { font-size: 13px }
 .source-line { display: grid; grid-template-columns: 8ch 2.5ch minmax(0,1fr) }
 .source-line code { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 10px }
@@ -102,12 +146,8 @@
     #hints { gap: 10px }
   }
 }
-@media (max-width: 985px) {
-  #ai-toggle { padding: 0; width: 30px; margin: 0 }
-  #ai-toggle span { display: none }
-}
 @media (max-width: 880px) {
-  #summary { position: absolute; inset: 0 0 0 auto; width: min(415px, 100%); z-index: 2; box-shadow: -6px 0 20px #1013290c }
+  #summary { position: absolute; inset: 0 0 0 auto; width: min(445px, 100%); z-index: 2; box-shadow: -6px 0 20px #1013290c }
   #summary.wide { width: 100% }
 }
 @media (max-width: 480px) {

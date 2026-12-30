@@ -59,6 +59,13 @@ func newFileStats(data []byte) (lines int, binary bool) {
 	return lines, false
 }
 
+func workFileMode(mode os.FileMode) string {
+	if mode&0111 != 0 {
+		return "100755"
+	}
+	return "100644"
+}
+
 // Git's quoted pathname syntax accepts three-digit octal escapes.
 func patchName(name string) string {
 	escape := func(r rune) bool { return r < ' ' || r == 127 || r == '"' || r == '\\' }
@@ -112,10 +119,7 @@ func (r *Repo) newFilePatch(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	mode := "100644"
-	if info.Mode()&0111 != 0 {
-		mode = "100755"
-	}
+	mode := workFileMode(info.Mode())
 	var b strings.Builder
 	dest := patchName("b/" + name)
 	fmt.Fprintf(&b, "diff --git %s %s\nnew file mode %s\n", patchName("a/"+name), dest, mode)
@@ -135,7 +139,7 @@ func (r *Repo) newFilePatch(ctx context.Context, name string) (string, error) {
 			}
 		}
 		if data[len(data)-1] != '\n' {
-			b.WriteString("\n\\ No newline at end of file\n")
+			b.WriteString("\n" + noNewlineMarker)
 		}
 	}
 	if b.Len() > maxPatch {
