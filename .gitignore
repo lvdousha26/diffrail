@@ -1,0 +1,9 @@
+/diffrail
+/diffrail.exe
+/dist/
+*.test
+coverage.out
+/node_modules/
+/debug.log
+.DS_Store
+/.impeccable.md

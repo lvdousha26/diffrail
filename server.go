@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/lvdousha26/diffrail/internal/edit"
+	"github.com/lvdousha26/diffrail/internal/review"
+)
+
+//go:embed web
+var assets embed.FS
+
+type app struct {
+	repo     *review.Repo
+	readOnly bool
+	views    map[string]*view
+}
+
+// Each comparison keeps its own immutable snapshot. Only paths from that
+// snapshot can reach Git and the editor. Client-supplied Git flags, revisions
+// and rename sources are never passed to a command.
+type view struct {
+	mu    sync.Mutex
+	probe string
+	tag   string
+	seq   int
+	body  []byte
+	files map[string]review.File
+}
+
+func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handler {
+	a := &app{repo: repo, readOnly: readOnly, views: map[string]*view{
+		"all": {}, "staged": {}, "unstaged": {},
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", asset)
+	mux.HandleFunc("GET /{asset}", asset)
+	mux.HandleFunc("GET /api/files", a.files)
+	mux.HandleFunc("POST /api/patch", a.file)
+	mux.HandleFunc("POST /api/read", a.file)
+	mux.HandleFunc("POST /api/save", a.file)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Cache-Control", "no-store")
+		origin := r.Header.Get("Origin")
+		if r.Host != host || (origin != "" && origin != "http://"+host) {
+			fail(w, http.StatusForbidden, "unexpected host or origin")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			got := r.Header.Get("Authorization")
+			if subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+token)) != 1 {
+				fail(w, http.StatusUnauthorized, "open the full link printed by Diffrail")
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		defer cancel()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func asset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("asset")
+	if name == "" {
+		name = "index.html"
+	}
+	// Avoid relying on the host's registry for .mjs MIME types on Windows.
+	mimeType := map[string]string{
+		".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+		".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+	}[path.Ext(name)]
+	if mimeType == "" || name != path.Base(name) {
+		http.NotFound(w, r)
+		return
+	}
+	body, err := assets.ReadFile("web/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	_, _ = w.Write(body)
+}
+
+func (a *app) files(w http.ResponseWriter, r *http.Request) {
+	mode := r.URL.Query().Get("mode")
+	v := a.views[mode]
+	if v == nil {
+		fail(w, http.StatusBadRequest, "invalid comparison")
+		return
+	}
+	tag, body, err := v.refresh(r.Context(), a, mode, r.URL.Query().Get("force") == "1")
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("ETag", tag)
+	if tag == r.Header.Get("If-None-Match") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(body)
+}
+
+func (v *view) refresh(ctx context.Context, a *app, mode string, force bool) (string, []byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	previous := v.probe
+	if force {
+		previous = ""
+	}
+	snapshot, probe, err := a.repo.Refresh(ctx, mode, previous)
+	if err != nil {
+		return "", nil, err
+	}
+	if previous == probe {
+		return v.tag, v.body, nil
+	}
+	body, err := json.Marshal(struct {
+		review.Snapshot
+		Name     string `json:"name"`
+		ReadOnly bool   `json:"readOnly"`
+	}{snapshot, filepath.Base(a.repo.Dir), a.readOnly})
+	if err != nil {
+		return "", nil, err
+	}
+	v.files = make(map[string]review.File, len(snapshot.Files))
+	for _, f := range snapshot.Files {
+		v.files[f.Path] = f
+	}
+	v.probe, v.body = probe, body
+	v.seq++
+	v.tag = fmt.Sprintf(`"%s-%d"`, mode, v.seq)
+	return v.tag, v.body, nil
+}
+
+type fileRequest struct {
+	Mode     string  `json:"mode"`
+	Path     string  `json:"path"`
+	Revision string  `json:"revision"`
+	Context  int     `json:"context"`
+	Version  string  `json:"version"`
+	Text     *string `json:"text"`
+}
+
+func (a *app) file(w http.ResponseWriter, r *http.Request) {
+	patch := r.URL.Path == "/api/patch"
+	save := r.URL.Path == "/api/save"
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		fail(w, http.StatusUnsupportedMediaType, "expected JSON")
+		return
+	}
+	var limit int64 = 64 << 10
+	if save {
+		limit = 13 << 20 // 2 MiB text, JSON escapes and metadata
+	}
+	var q fileRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || q.Path == "" || a.views[q.Mode] == nil {
+		fail(w, http.StatusBadRequest, "invalid file request")
+		return
+	}
+	if !patch && (a.readOnly || q.Mode == "staged") {
+		fail(w, http.StatusForbidden, "read-only comparison")
+		return
+	}
+	v := a.views[q.Mode]
+	v.mu.Lock()
+	f, ok := v.files[q.Path]
+	v.mu.Unlock()
+	if !ok || q.Revision == "" || q.Revision != f.Revision {
+		fail(w, http.StatusConflict, "the change list has moved on")
+		return
+	}
+	if patch {
+		a.patch(w, r, f, q)
+		return
+	}
+	if f.Status == "D" || f.Binary {
+		fail(w, http.StatusUnprocessableEntity, "this change cannot be edited")
+		return
+	}
+
+	var doc edit.Document
+	if save {
+		if q.Text == nil || q.Version == "" {
+			fail(w, http.StatusBadRequest, "missing document or version")
+			return
+		}
+		doc, err = edit.Save(a.repo.Dir, f.Path, q.Version, *q.Text)
+	} else {
+		doc, err = edit.Read(a.repo.Dir, f.Path)
+		if err == nil && !a.repo.Current(f) {
+			err = edit.ErrConflict
+		}
+	}
+	var pathErr *os.PathError
+	switch {
+	case errors.Is(err, edit.ErrConflict):
+		fail(w, http.StatusConflict, "file changed on disk")
+	case errors.As(err, &pathErr):
+		fail(w, http.StatusUnprocessableEntity, "Failed to access this file.")
+	case err != nil:
+		fail(w, http.StatusUnprocessableEntity, err.Error())
+	default:
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(doc)
+	}
+}
+
+func (a *app) patch(w http.ResponseWriter, r *http.Request, f review.File, q fileRequest) {
+	if q.Context < 0 || q.Context > 100 {
+		fail(w, http.StatusBadRequest, "invalid context count")
+		return
+	}
+	if q.Mode != "staged" && !a.repo.Current(f) {
+		fail(w, http.StatusConflict, review.ErrStale.Error())
+		return
+	}
+	data, err := a.repo.Patch(r.Context(), q.Mode, f, q.Context)
+	switch {
+	case errors.Is(err, review.ErrStale) || q.Mode != "staged" && !a.repo.Current(f):
+		fail(w, http.StatusConflict, review.ErrStale.Error())
+	case errors.Is(err, review.ErrTooLarge):
+		fail(w, http.StatusRequestEntityTooLarge, "patch exceeds the preview limit")
+	case err != nil:
+		fail(w, http.StatusInternalServerError, err.Error())
+	case !utf8.ValidString(data):
+		fail(w, http.StatusUnprocessableEntity, "patch is not UTF-8")
+	default:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, data)
+	}
+}
+
+func fail(w http.ResponseWriter, code int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}

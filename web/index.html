@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Diffrail</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.mjs" type="module"></script>
+</head>
+<body>
+  <header id="top">
+    <div class="brand"><img width="26" height="26" src="mark.svg" alt=""><b>Diffrail</b></div>
+    <i class="divider"></i>
+    <div class="repo"><i data-icon="repo"></i><b id="repo"></b></div>
+    <div class="branch"><i data-icon="branch"></i><span id="branch"></span></div>
+    <span id="read-only" data-t="Read only" hidden></span>
+    <div class="spacer"></div>
+    <button id="live" class="quiet" data-tip="Auto-refresh" aria-pressed="true"><i class="light"></i><span data-t="Live"></span></button>
+    <button id="refresh" class="square" data-icon="refresh" data-tip="Refresh" data-key="R"></button>
+    <i class="divider"></i>
+    <div class="switch" id="layout">
+      <button id="unified" data-tip="Unified" data-key="D"><i data-icon="unified"></i><span data-t="Unified"></span></button>
+      <button id="split" data-tip="Split" data-key="D"><i data-icon="split"></i><span data-t="Split"></span></button>
+    </div>
+    <button id="keys" class="square" data-icon="keys" data-tip="Shortcuts" data-key="?"></button>
+    <button id="settings" class="square" data-icon="settings" data-tip="Settings" popovertarget="options"></button>
+    <div id="options" popover>
+      <label><span data-t="Context lines"></span><select id="context">
+        <option>3</option><option>6</option><option>12</option><option>30</option><option>100</option>
+      </select></label>
+      <label><span data-t="Theme"></span><select id="theme">
+        <option value="auto" data-t="System"></option><option value="light" data-t="Light"></option><option value="dark" data-t="Dark"></option>
+      </select></label>
+      <label><span data-t="Language"></span><select id="lang">
+        <option value="en">English</option><option value="zh">简体中文</option>
+      </select></label>
+    </div>
+  </header>
+  <section id="workspace">
+    <aside id="rail">
+      <div class="rail-head">
+        <div class="select-mode">
+          <select id="mode" data-tip="Compare">
+            <option value="all" data-t="All changes"></option>
+            <option value="unstaged" data-t="Unstaged"></option>
+            <option value="staged" data-t="Staged"></option>
+          </select>
+          <i data-icon="down"></i>
+        </div>
+        <span class="count" id="total">0</span>
+        <div class="spacer"></div>
+        <span class="stats" id="totals"></span>
+        <button id="close-rail" class="square" data-icon="close" data-tip="Close"></button>
+      </div>
+      <div id="filters">
+        <label class="search">
+          <i data-icon="search"></i>
+          <input id="filter" type="search" data-tip="Filter files" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+        </label>
+        <button class="square" id="unread" data-icon="filter" data-tip="Hide reviewed" aria-pressed="false"></button>
+      </div>
+      <nav id="files" data-tip="Changed files"></nav>
+      <div class="progress">
+        <div><i data-icon="check-circle"></i><span data-t="Reviewed"></span><span id="fraction"></span></div>
+        <progress id="progress" value="0" max="1" data-tip="Reviewed"></progress>
+      </div>
+      <div id="resizer" role="separator" aria-orientation="vertical"></div>
+    </aside>
+    <div id="shade" hidden></div>
+    <main>
+      <div class="toolbar">
+        <button id="toggle-rail" class="square" data-tip="Toggle files" data-key="B" data-icon="sidebar"></button>
+        <div class="path"><span id="parent"></span><b id="name"></b></div>
+        <button id="copy" class="square" data-tip="Copy path" data-icon="copy" hidden></button>
+        <div class="spacer"></div>
+        <div class="tools" id="tools" hidden>
+          <div class="hunk-nav">
+            <button id="prev" class="square" data-icon="up" data-tip="Previous hunk" data-key="P"></button>
+            <span id="hunk-index"></span>
+            <button id="next" class="square" data-icon="down" data-tip="Next hunk" data-key="N"></button>
+          </div>
+          <i class="divider"></i>
+          <button id="wrap" class="square" data-icon="wrap" data-tip="Wrap lines" data-key="W"></button>
+          <button id="edit" class="quiet" data-tip="Edit file" data-key="E"><i data-icon="edit"></i><span data-t="Edit"></span></button>
+          <button id="review" class="bordered" data-tip="Mark reviewed" data-key="V" aria-pressed="false"><i class="checkbox"></i><span data-t="Reviewed"></span></button>
+        </div>
+        <div class="tools" id="editing" hidden>
+          <button id="cancel" data-t="Cancel" data-tip="Cancel" data-key="Esc"></button>
+          <button id="save" class="solid" data-tip="Save" data-key="Ctrl S"><i data-icon="save"></i><span data-t="Save"></span></button>
+        </div>
+      </div>
+      <div id="alert" role="alert" hidden></div>
+      <div id="viewer">
+        <div id="labels" hidden></div>
+        <div id="patch" tabindex="0" data-tip="Diff"></div>
+        <div id="message" role="status">
+          <i data-icon="diff"></i><b>Diffrail</b><span>…</span>
+        </div>
+      </div>
+      <section id="editor" hidden>
+        <div id="conflict" role="alert" hidden>
+          <span data-t="File changed on disk. Your draft is still here."></span>
+          <button id="copy-draft" data-t="Copy draft"></button>
+          <button id="reload" data-t="Reload"></button>
+        </div>
+        <textarea id="text" data-tip="Working file" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
+        <div class="editor-footer"><span id="caret"></span><span id="eol"></span></div>
+      </section>
+      <footer id="hints">
+        <span><kbd>J</kbd><kbd>K</kbd><span data-t="Files"></span></span>
+        <span><kbd>N</kbd><kbd>P</kbd><span data-t="Hunks"></span></span>
+        <span><kbd>V</kbd><span data-t="Review"></span></span>
+        <span><kbd>E</kbd><span data-t="Edit"></span></span>
+        <div class="spacer"></div>
+        <button id="shortcut-help"><kbd>?</kbd><span data-t="Shortcuts"></span></button>
+      </footer>
+    </main>
+  </section>
+  <dialog id="help" aria-labelledby="help-title">
+    <div class="dialog-head">
+      <b id="help-title" data-t="Keyboard shortcuts"></b>
+      <button class="square" id="close-help" data-icon="close" data-tip="Close"></button>
+    </div>
+    <div id="commands"></div>
+  </dialog>
+  <div id="toast" hidden role="status"></div>
+</body>
+</html>
