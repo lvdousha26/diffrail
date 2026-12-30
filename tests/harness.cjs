@@ -119,16 +119,17 @@ async function runModelBrowser(fixture, reply, review, options) {
     req.on('end', () => {
       try {
         const { model, messages } = JSON.parse(body);
-        const { items } = JSON.parse(messages[1].content);
+        const input = JSON.parse(messages[1].content);
+        const { items } = input;
         const system = messages[0].content;
         const authorized = req.headers.authorization === 'Bearer ' + key;
         const interrupted = !!held;
-        calls.push({ url: req.url, authorized, body, model, items, system, interrupted });
+        calls.push({ url: req.url, authorized, body, model, items, input, system, interrupted });
         if (interrupted) {
           held.push(res);
           return server.emit('blocked');
         }
-        const result = reply(items, calls.length, system);
+        const result = reply(items, calls.length, system, input);
         const content = JSON.stringify(Array.isArray(result) ? { groups: result } : result);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({

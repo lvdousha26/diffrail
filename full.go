@@ -47,7 +47,7 @@ func (s *summarySession) topics(nodes []*full.Node, depth int) []topic {
 	for _, n := range nodes {
 		sources := n.Sources()
 		id := rand.Text()
-		s.nodes[id] = &summaryNode{depth: depth, sources: sources, children: n.Children, expandable: n.Detail.Expandable}
+		s.nodes[id] = &summaryNode{depth: depth, sources: sources, children: n.Children, expandable: n.Detail.Expandable, title: n.Title, impact: n.Impact}
 		g := topic{ID: id, Title: n.Title, Impact: n.Impact, Detail: n.Detail}
 		g.locate(sources)
 		groups = append(groups, g)
@@ -109,6 +109,9 @@ func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s 
 		return
 	}
 	var groups []topic
+	if p.Phase == "ready" {
+		s.risks.complete(s.job.Risks(), p.Scanned, p.Skipped)
+	}
 	if p.Phase == "done" {
 		s.mu.Lock()
 		fresh := root.groups == nil

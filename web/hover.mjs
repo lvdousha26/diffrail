@@ -74,7 +74,7 @@ export class HoverLinks {
     const steps = new WheelSteps();
     scroll.addEventListener('wheel', event => {
       if (!this.groups || this.content.inert || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
-          event.target.closest('input, select, textarea') || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+          event.target.closest('input, select, textarea, .topic-ask, #review-risks') || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       const current = this.groups.indexOf(this.hover?.node);
       const direction = Math.sign(event.deltaY);
       let next = current < 0 ? (direction > 0 ? 0 : this.rows.length - 1) : current + direction;
@@ -95,7 +95,7 @@ export class HoverLinks {
     }, { passive: false });
     scroll.onpointermove = event => {
       const point = this.wheelPoint;
-      if (!point || event.pointerType === 'touch' ||
+      if (!point || event.pointerType === 'touch' || event.target.closest('.topic-ask') ||
           Math.abs(point.x - event.clientX) + Math.abs(point.y - event.clientY) < 3) return;
       this.wheelPoint = null;
       const i = this.rows.indexOf(event.target.closest('.topic'));
@@ -133,7 +133,8 @@ export class HoverLinks {
       if (node.outdated) return;
       row.classList.toggle('linked', this.marked.includes(node));
       row.onpointerenter = event => {
-        if (!this.wheelPoint && event.pointerType !== 'touch' && this.hover?.node !== node) this.enter(this.targets[i]);
+        if (!this.wheelPoint && event.pointerType !== 'touch' && this.hover?.node !== node &&
+            !row.querySelector('.topic-ask')) this.enter(this.targets[i]);
       };
       row.onpointerleave = () => {
         if (!this.wheelPoint && this.rows[i] === row) this.leave();

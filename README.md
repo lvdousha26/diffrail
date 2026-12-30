@@ -4,7 +4,7 @@
 
 在编程助手改代码时，用本机浏览器跟踪 Git 差异。先看几个主题，了解哪块改了什么、会影响谁，再点进原文核对。也能读公开 PR、项目、文档和论文。
 
-![Diffrail 并排查看代码，右侧四个主题分别说明具体改动和影响](docs/summary-zh.png)
+![在请求重试主题中追问非 GET 请求的行为，点击出处定位到对应代码](docs/summary-zh.png)
 
 图中使用示例仓库和本地模拟接口。普通审阅、编辑和大文件分页都不需要 API Key。
 
@@ -72,6 +72,14 @@ dsh --profile web
 
 指向增删行，右侧对应主题会浮起。指向主题稍作停留，代码区会跳到对应改动。把鼠标放在右栏，滚动一格切换一个可用主题。点击标题展开，点击路径中的任意上级返回，最多展开 4 层。
 
+**关联分组**。Diffrail 在本机匹配函数定义与调用、导入、接口路径、测试和共享标识符。有关联时，分组请求会附上简短的块编号关系，较大的归并任务会优先把相关改动放进同一批。快速模式只用抽到的证据。动态调用或同名函数可能匹配不到。已有完整缓存树会沿用原有分组。
+
+**需核对**。权限或身份检查变动、移除输入校验、破坏性数据库操作和关闭安全校验等线索，单列在主题上方。点开即可跳到具体位置。快速模式也在本机扫描没有抽中的改动，逐块模式在估算时就能看到结果。规则按改动块匹配，跳过常见文档、测试与样例路径，最多列出 32,768 条。跨块重构可能误报或漏报，请核对原文。关联分组和本机核对都不会额外请求模型。
+
+**在主题里追问**。点卡片上的**追问**，输入问题后按 Enter 发送，Shift+Enter 换行。每次最多 500 字，只发送当前问题、该主题的标题与说明、同主题最近一轮问答和最多 4 段脱敏节选。按文件名和关键词优先查找最多 8 个文件，节选与标签合计不超过 4 KiB。范围大时可以先进入子主题或在问题中写明文件名。点击回答下的出处可定位到本机原文。
+
+追问只在手动发送时调用模型，输出上限为 512 tokens。输入框下方单独统计追问用量，逐块预算只用于建树。支持中途停止，已发送的请求仍可能计费。当前主题树在内存中缓存最近 64 条成功问答，同一主题重复提问会复用答案。更新主题树或结束会话后清空问答，开启磁盘缓存也不会保存它们。
+
 **跨文件核对**。直接点卡片下的文件名，代码区会定位到该主题在这个文件里的改动。当前文件用主题色标出。超过 3 个文件时点 `+N` 展开，超过 9 个时可以翻页。点**原文**可集中核对同一主题的内容，窄屏点击文件会直接打开该文件的原文。定位、回溯和查看原文都不调用模型。
 
 | 模式 | 什么时候调用模型 |
@@ -131,7 +139,7 @@ go vet ./...
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
-node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs
+node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs
 ```
 
 [MIT 许可证](LICENSE)

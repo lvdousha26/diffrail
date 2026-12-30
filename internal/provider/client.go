@@ -1,5 +1,5 @@
-// Package provider summarizes excerpts, full blocks or prior summaries
-// with one Chat Completions request per batch. It never reads files.
+// Package provider summarizes excerpts and answers questions about them
+// with one Chat Completions request per operation. It never reads files.
 package provider
 
 import (
@@ -76,6 +76,11 @@ var (
 	errResponse = errors.New("invalid AI response")
 	errGroups   = errors.New("invalid summary groups")
 )
+
+// IsInputError reports a local validation failure before any provider call.
+func IsInputError(err error) bool {
+	return errors.Is(err, errInput)
+}
 
 // New validates the settings without making a request. Cleartext HTTP and
 // anonymous requests are limited to explicit loopback destinations.
@@ -176,32 +181,43 @@ type messages struct {
 	system, user string
 }
 
-func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
-	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems || (op == merge || op == tree) && len(items) <= 4 {
-		return messages{}, errInput
+func validItems(lang string, items []Item) bool {
+	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems {
+		return false
 	}
 	var seen [MaxItems + 1]bool
 	for _, item := range items {
 		if item.ID < 1 || item.ID > len(items) || seen[item.ID] ||
 			len(item.Label)+len(item.Evidence) > maxItemBytes || strings.TrimSpace(item.Label) == "" ||
 			!utf8.ValidString(item.Label) || !utf8.ValidString(item.Evidence) {
-			return messages{}, errInput
+			return false
 		}
 		seen[item.ID] = true
 	}
+	return true
+}
+
+func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
+	if !validItems(lang, items) || (op == merge || op == tree) && len(items) <= 4 {
+		return messages{}, errInput
+	}
+	return makeMessages(op.instructions(c.source, lang, items), map[string][]Item{"items": items}, maxInputBytes)
+}
+
+func makeMessages(system string, input any, limit int) (messages, error) {
 	// This nested JSON becomes the user message, never HTML. Keep common
 	// code operators like && and <= intact instead of paying for escapes.
 	var data strings.Builder
 	encoder := json.NewEncoder(&data)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string][]Item{"items": items}); err != nil {
+	if err := encoder.Encode(input); err != nil {
 		return messages{}, errInput
 	}
 	user := strings.TrimSuffix(data.String(), "\n")
-	if len(user) > maxInputBytes {
+	if len(user) > limit {
 		return messages{}, errInput
 	}
-	return messages{op.instructions(c.source, lang, len(items)), user}, nil
+	return messages{system, user}, nil
 }
 
 // Estimate budgets a full batch locally, using the actual system prompt and
@@ -257,6 +273,17 @@ func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
+	limit := 1536
+	if op == tree {
+		// One response can hold up to 12 leaves and four topics.
+		limit = 2560
+	} else if strings.EqualFold(c.endpoint.Hostname(), "api.openai.com") {
+		limit = 2048
+	}
+	return c.chatBody(prompt, limit)
+}
+
+func (c *Client) chatBody(prompt messages, limit int) ([]byte, error) {
 	body := map[string]any{
 		"model": c.model, "stream": false,
 		"messages": []map[string]string{
@@ -266,14 +293,9 @@ func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, e
 		"response_format": map[string]string{"type": "json_object"},
 	}
 	// Keep vendor-specific parameters off other compatible endpoints.
-	limit := 1536
-	if op == tree {
-		// One response can hold up to 12 leaves and four topics.
-		limit = 2560
-	}
 	switch strings.ToLower(c.endpoint.Hostname()) {
 	case "api.openai.com":
-		body["max_completion_tokens"] = max(2048, limit)
+		body["max_completion_tokens"] = limit
 	case "api.deepseek.com":
 		body["thinking"] = map[string]string{"type": "disabled"}
 		fallthrough
@@ -304,8 +326,6 @@ func (c *Client) Merge(ctx context.Context, lang string, items []Item) (Result, 
 	return c.send(ctx, merge, lang, items)
 }
 
-// Transport errors, provider messages and payloads may contain secrets, so
-// only local, stable error strings cross this boundary.
 func (c *Client) send(ctx context.Context, op operation, lang string, items []Item) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -314,36 +334,9 @@ func (c *Client) send(ctx context.Context, op operation, lang string, items []It
 	if err != nil {
 		return Result{}, errInput
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint.String(), bytes.NewReader(body))
+	data, err := c.post(ctx, body)
 	if err != nil {
-		return Result{}, errEndpoint
-	}
-	req.GetBody = nil // Never replay a paid request.
-	req.Header.Set("Content-Type", "application/json")
-	if c.key != "" {
-		req.Header.Set("Authorization", "Bearer "+c.key)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Result{}, requestError(ctx, err)
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return Result{}, errors.New("AI provider redirect blocked")
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return Result{}, errors.New("AI provider rejected the API key")
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return Result{}, errors.New("AI provider rate limit reached")
-	case resp.StatusCode != http.StatusOK:
-		return Result{}, errors.New("AI provider rejected the request")
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return Result{}, requestError(ctx, err)
-	}
-	if len(data) > maxResponseBytes {
-		return Result{}, errors.New("AI response too large")
+		return Result{Usage: failedUsage(data)}, err
 	}
 	result, err := op.decodeResponse(data, len(items))
 	// A provider may echo its Authorization header. Reject the entire result
@@ -354,21 +347,60 @@ func (c *Client) send(ctx context.Context, op operation, lang string, items []It
 	return result, err
 }
 
+// Transport errors, provider messages and payloads may contain secrets, so
+// only local, stable error strings cross this boundary.
+func (c *Client) post(ctx context.Context, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, errEndpoint
+	}
+	req.GetBody = nil // Never replay a paid request.
+	req.Header.Set("Content-Type", "application/json")
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, requestError(ctx, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, errors.New("AI provider redirect blocked")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, requestError(ctx, err)
+	}
+	if len(data) > maxResponseBytes {
+		return nil, errors.New("AI response too large")
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return data, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return data, errors.New("AI provider rejected the API key")
+	case http.StatusTooManyRequests:
+		return data, errors.New("AI provider rate limit reached")
+	default:
+		return data, errors.New("AI provider rejected the request")
+	}
+}
+
 func (c *Client) echoedKey(groups []Group) bool {
 	for _, g := range groups {
-		// Short placeholder keys used on loopback could match common words.
-		for _, text := range []string{g.Title, g.Impact} {
-			if !strings.Contains(text, c.key) {
-				continue
-			}
-			if !c.local || len(c.key) >= 8 || text == c.key ||
-				strings.Contains(text, "Bearer "+c.key) || strings.Contains(text, "="+c.key) ||
-				strings.Contains(text, ": "+c.key) {
-				return true
-			}
+		if c.containsKey(g.Title) || c.containsKey(g.Impact) {
+			return true
 		}
 	}
 	return false
+}
+
+func (c *Client) containsKey(text string) bool {
+	// Short placeholder keys used on loopback could match common words.
+	return c.key != "" && strings.Contains(text, c.key) &&
+		(!c.local || len(c.key) >= 8 || text == c.key ||
+			strings.Contains(text, "Bearer "+c.key) || strings.Contains(text, "="+c.key) ||
+			strings.Contains(text, ": "+c.key))
 }
 
 func requestError(ctx context.Context, err error) error {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"github.com/lvdousha26/diffrail/internal/affinity"
 	"github.com/lvdousha26/diffrail/internal/outline"
 	"github.com/lvdousha26/diffrail/internal/provider"
 )
@@ -49,6 +50,7 @@ type Node struct {
 	Title, Impact string
 	Detail        outline.Detail
 	Children      []*Node
+	signals       affinity.Signals
 	scope         outline.Scope
 	key           string
 	height        int
@@ -82,11 +84,31 @@ func batchSize(n int) int {
 	return (n + count - 1) / count
 }
 
+func signalsOf(nodes []*Node) []affinity.Signals {
+	parts := make([]affinity.Signals, len(nodes))
+	for i, n := range nodes {
+		parts[i] = n.signals
+	}
+	return parts
+}
+
+// Order a whole level once, treating each reused subtree as indivisible.
+// Doing this again on each remaining suffix would make large jobs quadratic.
+func relatedOrder(nodes []*Node) []*Node {
+	ordered := make([]*Node, len(nodes))
+	for i, index := range affinity.Order(signalsOf(nodes)) {
+		ordered[i] = nodes[index]
+	}
+	return ordered
+}
+
 func (j *Job) mergeInput() ([]provider.Item, string) {
 	items := make([]provider.Item, batchSize(len(j.level)))
-	for i, node := range j.level[:len(items)] {
+	children := j.level[:len(items)]
+	for i, node := range children {
 		items[i] = provider.Item{ID: i + 1, Label: node.Title, Evidence: node.Impact}
 	}
+	outline.AddRelationHints(items, signalsOf(children), batchBytes)
 	data, _ := json.Marshal(items) // Only string, integer and boolean fields.
 	digest := sha256.Sum256(data)
 	return items, "merge:" + hex.EncodeToString(digest[:])
@@ -95,6 +117,7 @@ func (j *Job) mergeInput() ([]provider.Item, string) {
 // Both a fresh merge and a restored topic use only current child metadata.
 func branch(title, impact string, children []*Node) *Node {
 	n := &Node{Title: title, Impact: impact, Children: children}
+	n.signals = affinity.Union(signalsOf(children))
 	n.Detail.Expandable = true
 	for _, child := range children {
 		n.Detail.Reading = n.Detail.Reading || child.Detail.Reading
@@ -121,6 +144,9 @@ func (j *Job) combine(groups []provider.Group, size int) {
 	j.level = j.level[size:]
 	if len(j.level) == 0 {
 		j.level, j.next = j.next, nil
+		if len(j.level) > provider.MaxItems {
+			j.level = relatedOrder(j.level)
+		}
 	}
 }
 

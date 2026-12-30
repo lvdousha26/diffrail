@@ -5,7 +5,7 @@ import { Rail } from './rail.mjs';
 import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
 import { Summary } from './summary.mjs';
-import { selectTopicFile } from './summary-view.mjs';
+import { overlay, selectTopicFile, tr } from './summary-view.mjs';
 import { HoverLinks } from './hover.mjs';
 import { updateCommits } from './commits.mjs';
 
@@ -30,9 +30,20 @@ const editor = new Editor(async reopen => {
 let mode = sourceID ? 'all' : readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
 const pathKey = () => 'path-' + (sourceID || mode);
 setupSources(() => !editor.active && !editor.busy);
-const summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths));
+const summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths), () => refresh(true));
 const links = new HoverLinks($('patch'), $('ai-content'), preview, summary.related);
 links.bindScroll($('ai-scroll'));
+summary.openReference = (node, ref) => {
+  if (overlay.matches) {
+    const busy = summary.full?.request || summary.tree?.job || summary.questions.request;
+    if (busy && !confirm(tr('打开原文将中断当前请求，已发送的内容仍可能计费。继续吗？',
+      'Opening the source will interrupt a request that may still be billed. Continue?'))) return;
+    return summary.source(node, ref.file, ref.page, null, ref);
+  }
+  const { path, file, page, old, new: added } = ref;
+  links.enter({ node, path, file, page, line: ref,
+    matches: (kind, n) => !!n && n === (kind === 'del' ? old : added) }, true);
+};
 summary.onRendered = () => {
   const groups = !$('summary').hidden && summary.page === 'tree' ? summary.tree?.current.groups : null;
   if (groups !== links.groups) viewer.clearExcerpt();
@@ -49,12 +60,12 @@ async function locate(path, line, signal) {
   return viewer.oversized;
 }
 
-async function preview({ path, node, file, line }, signal) {
+async function preview({ path, node, file, line, page = 0 }, signal) {
   try {
     if (!await locate(path, line, signal) || signal.aborted) return;
     viewer.clearExcerpt();
-    const data = await post('ai/source', { session: summary.session, node: node.id, file, page: 0 }, signal);
-    if (!signal.aborted && data.path === active?.path && !loadingPatch) viewer.excerpt(data);
+    const data = await post('ai/source', { session: summary.session, node: node.id, file, page }, signal);
+    if (!signal.aborted && data.path === active?.path && !loadingPatch) viewer.excerpt(data, line, page);
   } catch (e) {
     if (signal.aborted) return;
     if (e.status === 409 || e.status === 410) summary.invalidate(e);

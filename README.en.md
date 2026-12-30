@@ -4,7 +4,7 @@
 
 Keep a Git diff open in your local browser while a coding agent works. Start with a few topics, see what changed and who it affects, then check the exact lines. You can also explore public pull requests, projects, documents and papers.
 
-![Diffrail showing a split diff and four topics with concise explanations of their effects](docs/summary.png)
+![A follow-up about retrying non-GET requests links to the relevant line in the split diff](docs/summary.png)
 
 This example uses a synthetic repository and a mock provider. Reviewing, editing and paging through large files work without a model or API key.
 
@@ -72,6 +72,14 @@ Choose **Current file** or **All changes**. The latter includes files hidden by 
 
 Hover over a changed line to highlight its topic. Pause over a topic to bring its code into view. In the topic panel, turn the wheel one notch to move to the next or previous available topic. Click a title to drill down up to four levels. The breadcrumb takes you back to any ancestor.
 
+**Related changes.** Diffrail looks for function definitions and calls, imports, routes, tests and shared identifiers locally. Grouping requests use short links between block IDs when available. Larger merges try to put related changes in the same batch. Quick sample uses only the sampled evidence. Dynamic calls and ambiguous names can be missed. A fully cached tree keeps its existing groups.
+
+**Check.** Expand the list above the topics to inspect changes to permissions, authentication and input checks, destructive database operations or disabled security checks. Each entry links to its source. Quick sample checks even unsampled changes locally. Every block shows results at the estimate stage. These rules operate within individual blocks, skip common documentation, test and fixture paths, and list up to 32,768 matches. Check the code for missed cases and false positives, especially across blocks. Grouping hints and local checks add no model calls.
+
+**Ask about a topic.** Click **Ask** on a card. Enter sends up to 500 characters and Shift+Enter inserts a line break. Each request includes the question, the topic title and impact, at most one previous exchange for that topic, and up to four masked excerpts. Diffrail checks up to eight files, prioritizing filenames and keywords. Excerpts and labels together fit in 4 KiB. For broad topics, name the file or open a subtopic first. Click a citation to jump to the source.
+
+Only sending a question calls the model, with up to 512 output tokens. The meter below the input tracks Q&A separately from the tree budget. You can stop an in-flight request, which may still be billed. Repeated questions in the same topic reuse answers from the most recent 64 successful exchanges in memory. Rebuilding the tree or ending the session clears these exchanges. They stay out of the disk cache.
+
 **Follow a topic across files.** Click a filename on the card to jump to its lines in the code pane. The active file is highlighted. Click `+N` to reveal more than three files, with pagination after nine. **Source** shows the original lines together. On narrow screens, a filename opens its source directly. Moving between files, going back and checking the source use local data only.
 
 | Mode | When requests run |
@@ -131,7 +139,7 @@ Use `dist/diffrail.exe` as the output name on Windows. Frontend tests require No
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
-node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs
+node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs
 ```
 
 [MIT license](LICENSE)

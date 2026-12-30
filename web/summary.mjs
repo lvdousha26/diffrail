@@ -2,7 +2,9 @@ import { $, element, language, t, toast } from './ui.mjs';
 import { fileRequest, post } from './api.mjs';
 import { SummaryTree } from './summary-tree.mjs';
 import { FullReview } from './full.mjs';
-import { blockPages, fileCount, sourcePage, topics, tr } from './summary-view.mjs';
+import { TopicQuestions } from './ask.mjs';
+import { ReviewRisks } from './risks.mjs';
+import { blockPages, fileCount, pointSource, sourcePage, topics, tr } from './summary-view.mjs';
 
 const panel = $('summary');
 const content = $('ai-content');
@@ -55,11 +57,14 @@ export class Summary {
   currentFile = false;
   prefetch = false;
 
-  constructor(state, select, fit, related) {
+  constructor(state, select, fit, related, refresh) {
     this.state = state;
     this.select = select;
     this.fit = fit;
     this.related = related;
+    const openSource = (node, ref) => this.openReference(node, ref);
+    this.questions = new TopicQuestions({ session: () => this.session, openSource, refresh, invalidate: e => this.invalidate(e) });
+    this.risks = new ReviewRisks(openSource, e => this.invalidate(e));
     model.placeholder = tr('填写服务商提供的模型名称', 'Model name from your provider');
     $('ai-toggle').onclick = () => panel.hidden ? this.open() : this.close();
     $('ai-close').onclick = () => this.close();
@@ -122,6 +127,7 @@ export class Summary {
     this.related();
     key.value = '';
     panel.hidden = true;
+    this.risks.pause();
     this.onRendered?.();
     panel.classList.remove('wide');
     $('ai-toggle').setAttribute('aria-expanded', 'false');
@@ -135,6 +141,8 @@ export class Summary {
 
   cancel() {
     clearTimeout(this.autoTimer);
+    this.questions.pause();
+    this.risks.pause();
     // Only the current job can account for an interrupted batch. Never
     // transfer a budget with unknown charges to an automatic replacement.
     if (this.full?.request && this.full.paying && this.full.limit) this.auto(false);
@@ -144,6 +152,7 @@ export class Summary {
       // Discard both handles rather than display an expired configuration.
       if (this.session) post('ai/forget', { session: this.session }).catch(() => {});
       this.session = this.tree = this.full = this.selection = this.last = null;
+      this.questions.reset();
       this.changed = null;
       this.freeze(null);
       this.lock(false);
@@ -161,6 +170,7 @@ export class Summary {
     this.starting = ticket;
     $('ai-setup').inert = $('ai-controls').inert = $('ai-back').disabled = !!ticket;
     $('ai-content').inert = $('ai-trail').inert = $('ai-config').disabled = !!ticket;
+    $('review-risks').inert = !!ticket;
     this.choose(this.currentFile);
   }
 
@@ -193,6 +203,7 @@ export class Summary {
     const session = this.session;
     const purge = explicit && persist.checked;
     this.cancel();
+    this.questions.reset();
     this.session = this.tree = this.full = this.selection = this.last = null;
     this.auto(false);
     key.value = '';
@@ -296,6 +307,7 @@ export class Summary {
 
   invalidate(e) {
     this.cancel();
+    this.questions.reset(true);
     this.tree = this.full = this.selection = this.last = null;
     if (e.status === 410) {
       this.session = null;
@@ -325,6 +337,7 @@ export class Summary {
       { baseUrl: base.value.trim(), model: model.value.trim(), key: key.value.trim() };
     const ticket = { mode, path, tag: snapshot.tag, revision, full, revisions: revisions(snapshot, path) };
     const previous = this.full;
+    this.questions.pause();
     this.freeze(ticket);
     $('ai-update').disabled = true;
     notice();
@@ -335,6 +348,7 @@ export class Summary {
         post('ai/forget', { session: info.session }).catch(() => {});
         return;
       }
+      this.questions.reset(true);
       this.session = info.session;
       this.selection = ticket;
       this.changed = this.full = this.last = null;
@@ -399,6 +413,7 @@ export class Summary {
   fullProgress() {
     if (this.page !== 'full' || !this.full) return;
     const { stage, progress, request } = this.full;
+    if (this.full.planned) this.showRisks();
     if (!request) this.autoRunning = false;
     if (stage === 'paused' && this.full.paying && this.full.limit) this.auto(false);
     if (stage === 'done') {
@@ -470,9 +485,19 @@ export class Summary {
     }
   }
 
+  showRisks() {
+    if (panel.hidden || this.page === 'source' || this.page === 'setup') {
+      this.risks.pause();
+      return;
+    }
+    const ready = !this.reader && !this.changed?.size && (!this.full || this.full.planned);
+    this.risks.sync(ready ? this.session : null);
+  }
+
   display(page) {
     this.related();
     this.page = page;
+    this.showRisks();
     $('ai-setup').hidden = page !== 'setup';
     $('ai-controls').hidden = page === 'source' || page === 'full';
     $('ai-loading').hidden = page === 'tree' && !!this.full;
@@ -556,10 +581,12 @@ export class Summary {
       next.append(element('p', 'ai-status', current.error || tr('已停止生成', 'Stopped')), restart);
     }
     const focused = document.activeElement;
-    const row = focused.closest('.topic');
+    const row = !focused.closest('.topic-ask, .ask-toggle') && focused.closest('.topic');
     const index = row ? [...content.querySelectorAll('.topics > li')].indexOf(row) : -1;
     this.related();
+    this.questions.captureFocus();
     content.replaceChildren(next);
+    this.questions.mount(content.querySelector('.topics'), current.groups);
     if (current !== this.last || !current.groups) $('ai-scroll').scrollTop = 0;
     else if (index >= 0) {
       // An outdated sibling may have lost all its buttons. Keep focus on
@@ -571,7 +598,7 @@ export class Summary {
     this.onRendered?.();
   }
 
-  async source(node, file = 0, page = 0, localFile = null) {
+  async source(node, file = 0, page = 0, localFile = null, ref = null) {
     const { active, snapshot, mode } = this.state();
     if (!snapshot || !node && !active) return;
     this.cancel();
@@ -589,11 +616,12 @@ export class Summary {
       const data = node ? await post('ai/source', { session: this.session, node: node.id, file, page }, signal) :
         await fileRequest('lines', localFile, mode, { page }, signal);
       if (signal.aborted) return;
-      const wide = await this.select(data.path, data.lines[0]);
+      const wide = await this.select(data.path, ref || data.lines[0], signal);
       if (signal.aborted) return;
       panel.classList.toggle('wide', !!wide);
       content.replaceChildren(sourcePage(data, file, page, go));
       $('ai-scroll').scrollTop = 0;
+      pointSource(content, ref);
     } catch (e) {
       if (signal.aborted) return;
       if (!node && e.status === 409) return this.localChanged();

@@ -104,6 +104,8 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	mux.HandleFunc("POST /api/ai/step", a.summary)
 	mux.HandleFunc("POST /api/ai/summarize", a.summary)
 	mux.HandleFunc("POST /api/ai/source", a.summary)
+	mux.HandleFunc("POST /api/ai/ask", a.ask)
+	mux.HandleFunc("POST /api/ai/risks", a.risks)
 	mux.HandleFunc("POST /api/ai/forget", a.summary)
 	mux.HandleFunc("POST /api/ai/cache/clear", clearCache)
 	return a

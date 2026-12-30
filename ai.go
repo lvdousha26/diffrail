@@ -42,21 +42,24 @@ type summarySession struct {
 	root            *summaryNode
 	job             *full.Job
 	operation       sync.Mutex
+	questions       questionHistory
+	risks           riskScan
 
 	mu    sync.Mutex
 	nodes map[string]*summaryNode
 }
 
 type summaryNode struct {
-	depth      int
-	pages      map[int][]topic
-	pageCount  int
-	scope      outline.Scope
-	expandable bool
-	busy       bool
-	groups     []topic
-	sources    []outline.Scope
-	children   []*full.Node
+	title, impact string
+	depth         int
+	pages         map[int][]topic
+	pageCount     int
+	scope         outline.Scope
+	expandable    bool
+	busy          bool
+	groups        []topic
+	sources       []outline.Scope
+	children      []*full.Node
 }
 
 type topic struct {
@@ -250,6 +253,12 @@ func (v *view) matches(s *summarySession, scope *outline.Scope) bool {
 	return true
 }
 
+func (s *summarySession) requestContext(r *http.Request) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(s.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
 func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 	var q summaryQuery
 	if !decodeRequest(w, r, 1024, &q) {
@@ -279,15 +288,17 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := a.views[s.mode]
-	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer func() { stop(); cancel() }()
+	ctx, cancel := s.requestContext(r)
+	defer cancel()
 	if plan || step {
 		a.fullReview(ctx, w, v, s, q)
 		return
 	}
 	s.mu.Lock()
 	node := s.nodes[q.Node]
+	if source && node == nil {
+		node = s.risks.nodes[q.Node]
+	}
 	s.mu.Unlock()
 	if node == nil {
 		fail(w, http.StatusNotFound, "unknown summary")
@@ -377,7 +388,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		summaryError(w, review.ErrStale)
 		return
 	}
-	result, cached, err := s.quickResult(ctx, plan.Items())
+	result, cached, err := s.quickResult(ctx, plan.RelatedItems())
 	if err != nil {
 		sendJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "usage": result.Usage, "requested": true})
 		return
@@ -392,7 +403,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		id := rand.Text()
 		depth := node.depth + 1
 		detail.Expandable = detail.Expandable && depth < maxTopicDepth && len(plan) > 1
-		s.nodes[id] = &summaryNode{scope: scope, depth: depth, expandable: detail.Expandable}
+		s.nodes[id] = &summaryNode{scope: scope, depth: depth, expandable: detail.Expandable, title: g.Title, impact: g.Impact}
 		group := topic{Detail: detail, ID: id, Title: g.Title, Impact: g.Impact}
 		group.locate([]outline.Scope{scope})
 		node.groups = append(node.groups, group)

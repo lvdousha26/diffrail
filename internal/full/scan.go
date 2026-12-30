@@ -11,6 +11,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/lvdousha26/diffrail/internal/affinity"
 	"github.com/lvdousha26/diffrail/internal/outline"
 	"github.com/lvdousha26/diffrail/internal/provider"
 	"github.com/lvdousha26/diffrail/internal/review"
@@ -46,6 +47,7 @@ func (p packet) unpack() ([]provider.Item, error) {
 }
 
 type scan struct {
+	risks                    outline.RiskList
 	level                    []*Node
 	queue                    []packet
 	packed, estimate, reused int
@@ -54,6 +56,9 @@ type scan struct {
 	size                     int
 }
 
+// Risks includes only files that passed the entire scan, even on cache hits.
+func (j *Job) Risks() outline.RiskList { return j.risks }
+
 func (s *scan) flush(j *Job) error {
 	if len(s.items) == 0 {
 		return nil
@@ -61,6 +66,7 @@ func (s *scan) flush(j *Job) error {
 	var cost int
 	var err error
 	if j.treeRequest() {
+		outline.AddRelationHints(s.items, signalsOf(s.nodes), batchBytes-s.size)
 		cost, err = j.client.EstimateTree(j.lang, s.items)
 	} else {
 		cost, err = j.client.Estimate(j.lang, s.items, false)
@@ -97,7 +103,9 @@ func (s *scan) add(j *Job, block outline.Block) error {
 	if len(s.level) >= maxBlocks {
 		return ErrLimit
 	}
+	s.risks.Add(block)
 	n := &Node{Detail: block.Detail, scope: block.Scope, key: block.Key}
+	n.signals = affinity.Extract(outline.Redact(block.Detail.Path), block.Item.Label, block.Item.Evidence)
 	s.level = append(s.level, n)
 	// The last completed tree survives churn in the general FIFO cache.
 	if r := j.prior.leaves[n.key]; r != nil {
@@ -164,6 +172,11 @@ func (j *Job) Plan(ctx context.Context, repo *review.Repo, mode string, files []
 	}
 	j.writer = nil
 	j.reuse()
+	// TREE's IDs refer to the original scan order. Only reorder independent
+	// leaves for display, or the inputs to a round of multiple merges.
+	if len(j.level) > provider.MaxItems || j.Total <= 4 && j.reused < j.Total {
+		j.level = relatedOrder(j.level)
+	}
 	if err := j.prepare(); err != nil {
 		return Progress{}, err
 	}

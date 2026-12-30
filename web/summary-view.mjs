@@ -31,7 +31,7 @@ function action(id, glyph, label, click, disabled = false) {
 
 const filePages = new WeakMap();
 const foldedSlots = new WeakMap();
-const overlay = matchMedia('(max-width: 880px)');
+export const overlay = matchMedia('(max-width: 880px)');
 let activePath;
 
 export function selectTopicFile(path) {
@@ -124,8 +124,8 @@ function topicFiles(node, paths, read) {
 // The model only supplies plain text. Paths, counts and source navigation
 // are derived from the local repository and never interpreted as markup.
 export function topics(tree, read, related, singleDocument = false) {
-  const list = element('ol', 'topics');
-  tree.current.groups.forEach((node, index) => {
+  const list = element('ul', 'topics');
+  tree.current.groups.forEach(node => {
     const row = element('li', 'topic');
     if (node.outdated) {
       row.className = 'outdated';
@@ -143,7 +143,7 @@ export function topics(tree, read, related, singleDocument = false) {
     text.append(element('b', '', node.title), element('span', 'impact', node.impact));
     const arrow = element('i', active ? 'busy' : '');
     if (next) arrow.append(icon(active ? 'refresh' : 'right'));
-    drill.append(element('span', 'ordinal', String(index + 1).padStart(2, '0')), text, arrow);
+    drill.append(text, arrow);
     drill.title = !next ? t('Source') : node.groups || tree.local ? tr('查看子主题', 'Show subtopics') :
       tr('展开并总结这一组', 'Summarize this group');
     drill.onclick = () => next ? tree.visit(node) : read(node);
@@ -229,6 +229,18 @@ export function sourcePage(data, file, page, go) {
   lines.tabIndex = 0;
   panel.append(lines);
   return panel;
+}
+
+// Paged source views share the same old/new line coordinates as the diff.
+export function pointSource(container, line) {
+  const number = line?.new || line?.old;
+  if (!number) return;
+  const side = line.new ? 'line' : 'old';
+  const cell = container.querySelector(`.source-line[data-${side}="${number}"]`);
+  if (cell) {
+    cell.classList.add('pointed');
+    cell.scrollIntoView({ block: 'center' });
+  }
 }
 
 export function sourceLines(data) {

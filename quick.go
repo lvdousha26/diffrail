@@ -80,14 +80,22 @@ func (v *view) matchBranch(s *summarySession, node *summaryNode, scope *outline.
 			}
 		}
 	}
-	current := make([]review.File, len(scope.Files))
-	for i, file := range scope.Files {
+	current, ok := v.liveFiles(scope.Files)
+	if ok {
+		scope.Files = current
+	}
+	return ok
+}
+
+// Caller holds v.mu. Keep the cached node immutable when refreshing handles.
+func (v *view) liveFiles(files []review.File) ([]review.File, bool) {
+	current := make([]review.File, len(files))
+	for i, file := range files {
 		live, ok := v.files[file.Path]
 		if !ok || live.Revision != file.Revision {
-			return false
+			return nil, false
 		}
 		current[i] = live
 	}
-	scope.Files = current
-	return true
+	return current, true
 }

@@ -1,0 +1,40 @@
+.ask-actions { display: flex; align-items: center; margin-left: auto; gap: 3px }
+.ask-toggle { height: 26px; padding: 0 7px }
+.ask-toggle[aria-expanded=true], .ask-toggle:hover:not(:disabled) {
+  color: var(--accent); background: var(--tint)
+}
+.topic:has(.topic-ask) { --zoom: 1.025 }
+.topic-ask { margin-top: 13px; color: var(--ink); overflow-wrap: anywhere; scroll-margin-block: 18px }
+.ask-turn:not(:empty) {
+  max-height: min(31vh, 260px); overflow: auto; padding: 10px 5px 2px 0; margin-bottom: 10px;
+  border-top: 1px solid var(--edge); line-height: 1.6;
+}
+.ask-question { color: var(--muted); font-weight: 550; margin-bottom: 4px }
+.ask-answer { white-space: pre-wrap; font-size: 15px }
+.ask-refs:not(:empty) { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: -5px 0 10px }
+.ask-ref {
+  max-width: 100%; gap: 0; padding: 0 4px; height: 24px; color: var(--accent);
+  font: 12.5px var(--mono); text-decoration: underline; text-underline-offset: 3px;
+  text-decoration-color: var(--accent-edge);
+}
+.ask-ref span { overflow: hidden; text-overflow: ellipsis }
+.ask-composer {
+  display: flex; gap: 8px; align-items: flex-end; padding: 5px 6px 5px 11px;
+  background: var(--paper); border: 1px solid var(--border); border-radius: 9px;
+}
+.ask-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--tint) }
+.ask-input {
+  min-width: 0; flex: 1; field-sizing: content; min-height: 30px; max-height: 112px;
+  resize: none; padding: 4px 0; font: 14px/22px var(--sans);
+}
+.ask-input::placeholder { color: var(--muted) }
+.ask-composer button:focus-visible { outline-offset: 1px }
+.ask-footer, .ask-error { margin-top: 6px; font-size: 12px; line-height: 1.5 }
+.ask-footer { display: flex; gap: 6px; color: var(--muted); font-variant-numeric: tabular-nums }
+.ask-count { margin-left: auto; white-space: nowrap }
+.ask-error:empty { display: none }
+.ask-error, .topic-ask:has([aria-invalid=true]) .ask-count { color: var(--red) }
+@media (max-width: 480px) {
+  .ask-input { font-size: 16px }
+  .ask-toggle, .topic-meta .source, .ask-ref { height: 30px }
+}

@@ -49,6 +49,9 @@ export function icon(name) {
 }
 
 const zh = {
+  'invalid topic question': '无法发送，请检查问题长度和敏感信息。',
+  'question in progress': '上一条追问仍在处理，请稍后再试。',
+  'unknown summary': '找不到这个主题，请重新生成。',
   'Reuse topics across sessions': '跨会话复用主题', 'Clear disk cache': '清除磁盘缓存',
   'Saves summaries locally as plain text. They may contain sensitive details.': '开启后以明文保存摘要，可能包含敏感细节。',
   'topic cache unavailable': '本机主题缓存不可用',

@@ -99,3 +99,27 @@ func TestDiffSources(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyGroupingPromptsWithHintsUseRelationships(t *testing.T) {
+	c := mustClient(t, "http://127.0.0.1", "")
+	items := batchItems(5)
+	items[0].Evidence += " [calls #3]"
+	items[1].Label += " [issue #4]"
+	for _, op := range []operation{overview, blocks, merge, tree} {
+		for lang, hint := range map[string]string{"en": "hints in labels may be wrong", "zh": "线索可能有误"} {
+			plain, err := c.prepare(op, lang, items)
+			if err != nil || strings.Contains(plain.system, hint) {
+				t.Fatal("unrelated label or evidence triggered grouping instructions")
+			}
+			for _, suffix := range []string{" [calls #3, tests #4]", " [imports #1]", " [route #2]", " [feature #3]"} {
+				withHints := batchItems(5)
+				withHints[4].Label += suffix
+				got, err := c.prepare(op, lang, withHints)
+				if err != nil || strings.Contains(got.system, hint) != (op != blocks) ||
+					strings.Contains(got.system, suffix) || !strings.Contains(got.user, suffix) {
+					t.Errorf("unexpected instructions for %s operation %d, %q", lang, op, suffix)
+				}
+			}
+		}
+	}
+}

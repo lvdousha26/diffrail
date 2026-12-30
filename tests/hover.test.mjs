@@ -22,6 +22,7 @@ test('wheel leaves space to read a tall topic and ignores pointer movement cause
   };
   let bottom = 800;
   const rows = ['one', 'two'].map(() => ({
+    querySelector: () => null,
     classList: { toggle() {} },
     scrollIntoView() {},
     getBoundingClientRect: () => ({ top: bottom - 700, bottom, height: 700 }),
@@ -45,7 +46,7 @@ test('wheel leaves space to read a tall topic and ignores pointer movement cause
   rows[0].onpointerenter({ pointerType: 'mouse' });
   scroll.onpointermove(event);
   assert.equal(links.hover.path, 'b');
-  scroll.onpointermove({ ...event, clientX: 165, target: { closest: () => rows[0] } });
+  scroll.onpointermove({ ...event, clientX: 165, target: { closest: selector => selector === '.topic' ? rows[0] : null } });
   assert.equal(links.hover.path, 'a');
   scroll.onpointerleave();
   assert.ok(!links.hover);
@@ -102,7 +103,7 @@ test('resolve a whole-file topic even if its file is far down the list', () => {
 test('a redraw preserves the hovered topic, leaving the tree cancels the local preview', async () => {
   const show = [];
   const patch = { querySelectorAll: () => [] };
-  const row = () => ({ classList: { toggle(_, linked) { this.linked = linked; } } });
+  const row = () => ({ querySelector: () => null, classList: { toggle(_, linked) { this.linked = linked; } } });
   let rows = [row(), row()];
   const content = { querySelectorAll: () => rows };
   let ready;
@@ -130,7 +131,7 @@ test('a redraw preserves the hovered topic, leaving the tree cancels the local p
 
 test('explicit navigation finishes after the pointer leaves unless the target or tree changes', async () => {
   const requests = [];
-  const rows = ['a.js', 'b.js'].map(path => ({ path, classList: { toggle() {} } }));
+  const rows = ['a.js', 'b.js'].map(path => ({ path, querySelector: () => null, classList: { toggle() {} } }));
   const groups = rows.map(({ path }) => ({ path }));
   const patch = { querySelectorAll: selector => {
     assert.equal(selector, '.linked', 'a late reply should not restore hover highlighting');

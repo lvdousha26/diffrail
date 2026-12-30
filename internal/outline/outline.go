@@ -122,6 +122,7 @@ func (d *Detail) countLine(line review.Change) (byte, int) {
 type candidate struct {
 	scope           Scope
 	detail          Detail
+	samplePath      string // Representative before widening a scope to several files.
 	label, evidence string
 	tail            string // Last intact block when the middle was omitted.
 }
@@ -280,6 +281,7 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 		c.limitSample()
 		f.Added, f.Deleted, f.Lines = c.detail.Added, c.detail.Deleted, c.detail.Lines
 		c.label = fileLabel(f)
+		c.samplePath = f.Path
 		break
 	}
 	c.scope = Scope{Files: files}

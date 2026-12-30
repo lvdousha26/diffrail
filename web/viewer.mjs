@@ -1,5 +1,5 @@
 import { parsePatch, ReadingOffsets, splitRows } from './diff.mjs';
-import { sourceLines, tr } from './summary-view.mjs';
+import { pointSource, sourceLines, tr } from './summary-view.mjs';
 import { $, element, icon, t, copy, readPref, remember } from './ui.mjs';
 
 const patch = $('patch');
@@ -208,21 +208,21 @@ export class Viewer {
     $('message').append(actions);
   }
 
-  // For oversized patches keep the topic list visible and show only the
-  // first local page in the code pane. The full reader stays available.
-  excerpt(data) {
+  // Show just the local page containing the target in oversized patches.
+  excerpt(data, line, page) {
     this.clearExcerpt();
     if (!this.oversized) return;
     const lines = sourceLines(data);
     lines.className = 'hover-lines';
-    const label = this.reading ? t('Text') : data.pages > 1 ? tr(`前 ${data.lines.length} 条改动 · 点击原文查看全部`,
-      `First ${data.lines.length} changes · Open Source to see all`) : t('Changed lines');
+    const label = data.pages > 1 ? tr(`第 ${page + 1} / ${data.pages} 页 · 点击原文查看全部`,
+      `Page ${page + 1} of ${data.pages} · Open Source to see all`) : t(this.reading ? 'Text' : 'Changed lines');
     lines.prepend(element('div', 'hover-caption', label));
-    lines.querySelector('.source-line')?.classList.add('pointed');
     $('message').hidden = true;
     patch.hidden = false;
     patch.append(lines);
     patch.scrollTop = patch.scrollLeft = 0;
+    if (line) pointSource(lines, line);
+    else lines.querySelector('.source-line')?.classList.add('pointed');
   }
 
   clearExcerpt() {
