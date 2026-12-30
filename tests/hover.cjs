@@ -25,7 +25,27 @@ function reply(items) {
   return [group('First rule', 1), group('Last rule', 2)];
 }
 
+function measure(topic) {
+  return topic.evaluate(async row => {
+    await Promise.all(row.getAnimations({ subtree: true }).map(animation => animation.finished));
+    const panel = row.closest('#summary').getBoundingClientRect();
+    const box = row.getBoundingClientRect();
+    const source = row.querySelector('.source').getBoundingClientRect();
+    const size = selector => parseFloat(getComputedStyle(row.querySelector(selector)).fontSize);
+    return {
+      panel: panel.width / innerWidth,
+      sourceX: source.left + source.width / 2,
+      title: size('.topic-copy b'), impact: size('.impact'),
+      width: box.width, height: box.height, shadow: getComputedStyle(row).boxShadow,
+      inside: box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom,
+      // Layout offsets ignore transforms, unlike the displayed bounding box.
+      flow: Array.from(row.parentElement.children, item => [item.offsetTop, item.offsetHeight, item.offsetWidth]),
+    };
+  });
+}
+
 async function review(page, _, mock) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const click = selector => page.locator(selector).click();
   const topic = hasText => page.locator('.topic').filter({ hasText });
   const patch = page.locator('#patch');
@@ -68,16 +88,20 @@ async function review(page, _, mock) {
 
   // Wait for the debounced preview itself instead of sleeping for 180 ms.
   const all = topic('All rules');
+  const resting = await measure(all);
+  assert.ok(resting.panel >= 0.45, 'topic panel should occupy at least 45% of the viewport');
+  assert.ok(resting.title >= 21 && resting.impact >= 17, 'topic text is too small');
   await all.hover();
   await page.locator('#name').filter({ hasText: 'beta.js' }).waitFor();
   const pointed = patch.locator('.pointed').filter({ hasText: /before\(1\)|after\(1\)/ });
   await pointed.waitFor();
   await highlighted.first().waitFor();
-  const raised = await all.evaluate(el => {
-    const { transform, translate, scale, boxShadow } = getComputedStyle(el);
-    return [transform, translate, scale].some(value => value !== 'none') && boxShadow !== 'none';
-  });
-  assert.ok(raised, 'hovered topic should lift and cast a shadow');
+  const raised = await measure(all);
+  const scale = Math.min(raised.width / resting.width, raised.height / resting.height);
+  assert.ok(scale >= 1.04, 'hover should enlarge the same topic by at least 4%');
+  assert.notEqual(raised.shadow, 'none');
+  assert.ok(raised.inside, 'hovered topic should fit inside the panel');
+  assert.deepEqual(raised.flow, resting.flow, 'hover should not reflow the list');
   const top = await patch.evaluate(el => el.scrollTop);
   await leave();
   await highlighted.first().waitFor({ state: 'hidden' });
@@ -90,6 +114,8 @@ async function review(page, _, mock) {
   const outer = topic('Outer rules');
   await outer.waitFor();
   mock.count(4);
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  const source = outer.locator('.source');
   for (const layout of ['unified', 'split']) {
     await click('#' + layout);
     await patch.locator('.rows.split').waitFor({ state: layout === 'split' ? 'visible' : 'hidden' });
@@ -104,8 +130,12 @@ async function review(page, _, mock) {
       await patch.locator('.cell.gap').first().hover();
       await linked.waitFor({ state: 'hidden' });
     }
-    await outer.hover();
+    const initialX = (await measure(outer)).sourceX;
+    await source.hover();
     await highlighted.filter({ hasText: 'after(3)' }).waitFor();
+    const drift = Math.abs((await measure(outer)).sourceX - initialX);
+    assert.ok(drift <= 2, 'source button moved horizontally by ' + drift.toFixed(1) + 'px');
+    assert.ok(await source.evaluate(el => el.matches(':hover')), 'button should stay under the pointer');
     assert.equal(await highlighted.count(), 4);
     assert.equal(await highlighted.filter({ hasText: /\(2\)|audit/ }).count(), 0);
     await leave();
@@ -113,7 +143,7 @@ async function review(page, _, mock) {
     mock.count(4);
   }
 
-  await outer.locator('.source').click();
+  await source.click();
   await page.locator('#ai-lines').filter({ hasText: 'after(3)' }).waitFor();
   assert.doesNotMatch(await page.locator('#ai-lines').textContent(), /\(2\)|audit/);
   await click('#ai-back');
@@ -125,6 +155,27 @@ async function review(page, _, mock) {
   await fromCode('after(1)', 'First rule');
   await click('#ai-back');
   await fromCode('after(1)', 'Outer rules');
+
+  await leave();
+  // Stress the narrowest three-column layout without generating a huge patch.
+  await page.setViewportSize({ width: 1231, height: 844 });
+  const totalsFit = await page.locator('#totals').evaluate(totals => {
+    totals.querySelector('.plus').textContent = '+133332';
+    totals.querySelector('.minus').textContent = '−120012';
+    const header = totals.closest('.rail-head').getBoundingClientRect();
+    const counts = totals.getBoundingClientRect();
+    return counts.right <= header.right && counts.bottom <= header.bottom;
+  });
+  assert.ok(totalsFit, 'large change counts should stay inside the file rail');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrow = await measure(outer);
+  await outer.hover();
+  await linked.filter({ hasText: 'Outer rules' }).waitFor();
+  const still = await measure(outer);
+  assert.ok(still.inside);
+  assert.deepEqual([still.width, still.height], [narrow.width, narrow.height], 'reduced motion should suppress zoom');
   mock.count(5);
 }
 

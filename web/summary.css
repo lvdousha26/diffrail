@@ -5,10 +5,11 @@
 #ai-settings i:last-child { margin-left: auto }
 #ai-settings:hover:not(:disabled) { background: transparent; color: var(--accent) }
 #files .file.related .filename { color: var(--accent) }
-#workspace:has(#summary:not([hidden])) #rail { max-width: 24vw }
+#workspace:has(#summary:not([hidden])) #rail { max-width: max(228px, 18vw) }
+#workspace:has(#summary:not([hidden])) .rail-head { flex-wrap: wrap; align-content: center; row-gap: 2px }
 .float-rail #workspace:has(#summary:not([hidden])) #rail { max-width: 92vw }
 #summary {
-  flex: none; width: clamp(398px, 36vw, 700px); border-left: 1px solid var(--edge);
+  flex: none; width: clamp(424px, 48vw, 1240px); border-left: 1px solid var(--edge);
   display: flex; flex-direction: column; background: var(--paper); min-width: 0;
 }
 #summary.wide { flex: 1; border: 0 }
@@ -56,25 +57,29 @@
 #full-panel.compact { max-width: none; margin: 0; padding: 9px 22px; border-bottom: 1px solid var(--edge) }
 #full-panel.compact #full-progress { font-size: 12px; margin: 0 }
 #ai-content { padding: 0 18px 12px }
-.topic-parent { margin: 0 -18px; padding: 14px 18px; background: var(--rail-bg); border-bottom: 1px solid var(--edge); overflow-wrap: anywhere }
-.topic-parent b { font-size: 14px; line-height: 1.5 }
-.topics { list-style: none; margin: 0; padding: 12px 0 }
+.topic-parent { margin: 0 -18px; padding: 20px calc(18px + 3%); background: var(--rail-bg); border-bottom: 1px solid var(--edge); overflow-wrap: anywhere }
+.topics { list-style: none; margin: 0; padding: 18px 0 }
+/* Leave room in the scrollport for the active topic to grow without reflow. */
 .topic {
-  position: relative; padding: 20px 13px 17px; margin: 0 -4px;
-  transition: box-shadow .16s, transform .16s, background-color .16s; border-radius: 12px;
-  scroll-margin-block: 14px;
+  position: relative; padding: 22px 16px 17px; margin: 0 3%;
+  border-radius: 14px; scroll-margin-block: 18px;
 }
 .topic + .topic::before {
   content: ""; position: absolute; inset: 0 12px auto; height: 1px; background: var(--edge);
 }
-.topic.linked, .topic:focus-within {
-  z-index: 1; background: var(--paper); transform: translateY(-2px) scale(1.018);
-  box-shadow: 0 4px 18px light-dark(#2428491b,#0006), 0 1px 4px light-dark(#2428490d,#0003);
+.topic:is(.linked,:focus-within) {
+  z-index: 1; background: color-mix(in srgb, var(--tint) 28%, var(--paper));
+  box-shadow: 0 7px 22px light-dark(#24284921,#0007), 0 1px 5px light-dark(#24284912,#0004);
 }
 .topic:is(.linked,:focus-within)::before, .topic:is(.linked,:focus-within) + .topic::before { opacity: 0 }
-.topic.linked b, .topic.linked .drill i { color: var(--accent) }
-@media (prefers-reduced-motion: reduce) {
-  .topic, .topic.linked, .topic:focus-within { transition: none; transform: none }
+.topic:is(.linked,:focus-within) :is(b,.drill i) { color: var(--accent) }
+.topic:is(.linked,:focus-within) .impact { color: var(--ink) }
+@media (prefers-reduced-motion: no-preference) {
+  .topic { --zoom: 1.065; transition: box-shadow .16s, transform .16s ease-out, background-color .16s }
+  .topic:is(.linked,:focus-within) { transform: translateY(-2px) scale(var(--zoom)) }
+  /* Keep Source under the pointer even when a wide topic grows by 70px. */
+  .topic-meta { transition: transform .16s ease-out }
+  .topic:is(.linked,:focus-within) .topic-meta { transform: scale(calc(1 / var(--zoom))) }
 }
 .topic .drill {
   display: grid; grid-template-columns: 23px minmax(0,1fr) 17px; gap: 11px; width: calc(100% + 16px);
@@ -83,18 +88,18 @@
 }
 .topic .drill:hover:not(:disabled) { background: transparent }
 .topic .drill:hover b, .topic .drill:hover i, .topic .drill:focus-visible b { color: var(--accent) }
-.ordinal { font: 600 14px/27px var(--mono); letter-spacing: -.3px; color: var(--accent) }
+.ordinal { font: 600 16px/31px var(--mono); letter-spacing: -.3px; color: var(--accent) }
 .topic-copy { overflow-wrap: anywhere }
-.topic-copy b { font-size: clamp(17px, 1.2vw, 20px); font-weight: 640; line-height: 1.45; letter-spacing: -.16px; text-wrap: pretty }
-.impact { display: block; font-size: clamp(14px, 1vw, 16px); line-height: 1.65; font-weight: 400; color: var(--muted); margin-top: 7px; text-wrap: pretty }
-.drill i { color: var(--faint); margin-top: 3px }
-.topic-meta { padding-left: 34px; gap: 10px; font-size: 12.5px; color: var(--muted); min-height: 26px; margin-top: 4px }
+.topic-copy b, .topic-parent b { font-size: clamp(22px, 1.56vw, 27px); font-weight: 650; line-height: 1.38; letter-spacing: -.2px; text-wrap: pretty }
+.impact { display: block; font-size: clamp(17px, 1.24vw, 21px); line-height: 1.55; font-weight: 400; color: var(--muted); margin-top: 8px; text-wrap: pretty }
+.drill i { color: var(--faint); margin-top: 6px }
+.topic-meta { padding-left: 34px; flex-wrap: wrap; gap: 3px 10px; font-size: 13px; color: var(--muted); min-height: 26px; margin-top: 4px }
 .topic-meta .mono { font-family: var(--mono) }
 .topic-meta .multi { flex: none; margin-left: -5px }
 .topic-meta .stats { flex: none; font-size: 12px }
 .topic-meta .line-count { flex: none; font-variant-numeric: tabular-nums }
 .topic-meta .sample { flex: none; color: var(--muted); text-decoration: underline dotted var(--border); text-underline-offset: 3px }
-.source { margin-right: -5px; height: 24px; font-size: 12px; padding: 0 6px; gap: 4px }
+.source { margin-left: auto; height: 26px; font-size: 13px; padding: 0 6px; gap: 4px }
 .source:hover:not(:disabled) { color: var(--accent); background: var(--tint) }
 .source svg { width: 14px; height: 14px }
 .ai-status, .topic-error { font-size: 12px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere }
@@ -149,11 +154,15 @@
   }
 }
 @media (max-width: 880px) {
-  #summary { position: absolute; inset: 0 0 0 auto; width: min(445px, 100%); z-index: 2; box-shadow: -6px 0 20px #1013290c }
+  #summary { position: absolute; inset: 0 0 0 auto; width: min(560px, 100%); z-index: 2; box-shadow: -6px 0 20px #1013290c }
   #summary.wide { width: 100% }
 }
 @media (max-width: 480px) {
   #summary { width: 100%; border: 0 }
+  .topic { margin: 0; padding: 18px 11px 14px }
+  .topic-copy b, .topic-parent b { font-size: 20px }
+  .impact { font-size: 16px }
+  .topic-meta { padding-left: 0; column-gap: 7px }
   #top { padding: 0 6px }
   #layout button { padding: 0 6px }
   #live { width: 23px }
@@ -162,7 +171,6 @@
   #summary .source-pages input { width: 48px }
 }
 @media (max-width: 359px) {
-  .topic-meta { padding-left: 0; gap: 7px }
   .source-pages>span:first-child { display: none }
   .ai-actions { flex-wrap: wrap; justify-content: center }
   #ai-controls { padding-inline: 10px }
