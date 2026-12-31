@@ -41,49 +41,60 @@ async function localURL(server) {
   }
 }
 
+const stages = review => Array.isArray(review) ? review : [review];
+
 async function runBrowser(fixture, review, { git = true, args = dir => [dir], locale = 'en-US', cacheHome = false } = {}) {
   const temp = fs.realpathSync(os.tmpdir());
-  const dir = fs.mkdtempSync(path.join(temp, 'diffrail-browser-'));
-  let browser, server, closed;
+  const root = fs.mkdtempSync(path.join(temp, 'diffrail-browser-'));
+  const dir = git ? root : path.join(root, 'project');
+  let browser;
   try {
+    if (!git) fs.mkdirSync(dir);
     const data = fixture(dir, git ? initRepo(dir) : undefined);
     let env;
-    if (cacheHome) {
-      // Keep disk-cache tests away from the user's cache and the Git diff.
-      assert.ok(git, 'isolated cache requires a Git fixture');
-      const cache = path.join(dir, '.git', 'cache');
+    if (process.platform === 'win32' || cacheHome) {
+      // Even a read-only viewer can load saved settings. Never use the
+      // current user's profile or include local settings in the input.
+      const cache = git ? path.join(dir, '.git', 'cache') : path.join(root, 'cache');
       env = { ...process.env, LOCALAPPDATA: cache, XDG_CACHE_HOME: cache };
       for (const name of Object.keys(env)) {
         if (name.toUpperCase() === 'LOCALAPPDATA') env[name] = cache;
       }
       if (process.platform === 'darwin') env.HOME = cache;
     }
-    server = spawn(exe, ['--no-open', ...args(dir, data)], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
-    closed = new Promise(resolve => server.once('close', resolve));
-    const url = await localURL(server);
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ locale, serviceWorkers: 'block' });
-    const problems = [];
-    const origin = new URL(url).origin;
-    page.on('pageerror', error => problems.push(error.message));
-    await page.route('**/*', route => {
-      const dest = new URL(route.request().url()).origin;
-      if (dest === origin) return route.continue();
-      problems.push('Unexpected request to ' + dest);
-      return route.abort();
-    });
-    page.setDefaultTimeout(10000);
-    await page.goto(url);
-    await review(page, data);
-    assert.deepEqual(problems, []);
+    // Restart the binary with a fresh browser context between stages.
+    for (const step of stages(review)) {
+      const server = spawn(exe, ['--no-open', ...args(dir, data)], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
+      const closed = new Promise(resolve => server.once('close', resolve));
+      try {
+        const url = await localURL(server);
+        const page = await browser.newPage({ locale, serviceWorkers: 'block' });
+        const problems = [];
+        const origin = new URL(url).origin;
+        page.on('pageerror', error => problems.push(error.message));
+        await page.route('**/*', route => {
+          const dest = new URL(route.request().url()).origin;
+          if (dest === origin) return route.continue();
+          problems.push('Unexpected request to ' + dest);
+          return route.abort();
+        });
+        page.setDefaultTimeout(10000);
+        await page.goto(url);
+        await step(page, data);
+        await page.close();
+        assert.deepEqual(problems, []);
+      } finally {
+        server.kill();
+        await closed;
+      }
+    }
   } finally {
     try {
       await browser?.close();
     } finally {
-      server?.kill();
-      await closed;
-      assert.equal(path.dirname(fs.realpathSync(dir)), temp);
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+      assert.equal(path.dirname(fs.realpathSync(root)), temp);
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
     }
   }
 }
@@ -145,7 +156,7 @@ async function runModelBrowser(fixture, reply, review, options) {
   try {
     await once(server, 'listening');
     mock.endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
-    await runBrowser(modelFixture, async (page, data) => {
+    const withMock = step => async (page, data) => {
       mock.configure = async () => {
         await page.locator('#ai-base').fill(mock.endpoint);
         await page.locator('#ai-model').fill('local-mock');
@@ -169,9 +180,10 @@ async function runModelBrowser(fixture, reply, review, options) {
         held = null;
         mock.count(expected);
       };
-      await review(page, data, mock);
+      await step(page, data, mock);
       checkCalls();
-    }, options);
+    };
+    await runBrowser(modelFixture, stages(review).map(withMock), options);
   } finally {
     server.close();
     server.closeAllConnections();

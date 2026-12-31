@@ -68,6 +68,10 @@ dsh --profile web
 
 点击右上角的列表图标（按主题查看），填写兼容 OpenAI Chat Completions 的接口地址、模型名和自己的 API Key。模型需支持 JSON 模式。地址可填服务商提供的基础地址，例如 `https://api.openai.com/v1`，也可填完整的 `/chat/completions` 端点。本机回环服务允许 HTTP 和空密钥，远程服务需要 HTTPS 和密钥。
 
+**记住模型设置（Windows）**　填好后点**保存到本机**。下次打开「按主题查看」会自动填入地址和模型，密钥框只显示「已保存」。在同一接口换模型可以复用密钥，更换接口需要重填。直接生成只在本次会话使用新填写的设置。保存和恢复都不会调用模型。
+
+独立版与 DSH 启动的查看器共用当前 Windows 账户的一套配置。Diffrail 用 [Windows DPAPI](https://learn.microsoft.com/zh-cn/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 加密整套配置，存入 `%LOCALAPPDATA%\Diffrail\model.dpapi`。同一账户运行的其他程序也可能解密它。共用 Windows 账户时建议临时使用。点**删除本机配置**可移除它，主题缓存会保留。其他系统仅支持临时使用。
+
 选择**当前文件**或当前比较范围内的**全部改动**。全部改动包含被筛选或已读状态隐藏的文件。每个主题用标题说明改动，下一句话解释影响。通常显示 2–4 个主题，只有一块时显示一个。
 
 指向增删行，右侧对应主题会浮起。指向主题稍作停留，代码区会跳到对应改动。把鼠标放在右栏，滚动一格切换一个可用主题。点击标题展开，点击路径中的任意上级返回，最多展开 4 层。
@@ -94,9 +98,9 @@ dsh --profile web
 
 **更新变化**。写草稿时暂停总结。保存或发现外部写入后，相关文件的主题标为待更新，其他分支仍可读。默认点击**更新变化**才更新。逐块模式复用未变块和完整子树，快速模式复用模型输入相同的分组。可选**自动更新**会在面板可见且改动稳定约 3 秒后发送新内容，可能产生费用。手动关闭面板会关掉自动更新。比较始终跟随最新 HEAD，分支向前提交后会提示上次改动中涉及的文件。提示按两次提交之间的净变化计算，历史查询超时会跳过提示。
 
-**跨会话复用主题**。默认只在内存中缓存。在填写模型信息时勾选此项，可以把快速分组、已完成的主题树和内容指纹保留在系统用户缓存目录的 `diffrail-topics` 下。Windows 默认路径为 `%LOCALAPPDATA%\diffrail-topics`。下次打开时重新配置同一接口和模型，勾选此项并选择相同范围。程序会核对来源、比较模式、语言和内容，再把结果绑定到最新行号。导入的静态内容需要匹配同一快照。磁盘缓存上限约 128 MiB 或 2,048 项，超限优先清理旧项。
+**跨会话复用主题**。默认只在内存中缓存。在填写模型信息时勾选此项，可以把快速分组、已完成的主题树和内容指纹保留在系统用户缓存目录的 `diffrail-topics` 下。Windows 默认路径为 `%LOCALAPPDATA%\diffrail-topics`。下次打开时使用同一接口和模型，勾选此项并选择相同范围。程序会核对来源、比较模式、语言和内容，再把结果绑定到最新行号。导入的静态内容需要匹配同一快照。磁盘缓存上限约 128 MiB 或 2,048 项，超限优先清理旧项。
 
-**隐私**。API Key 仅留在会话内存，只发给所选服务。磁盘缓存不保存 Key 或原始输入，但模型生成的明文摘要可能包含敏感细节。开启持久化后，**清除密钥与当前缓存**会清除当前来源的磁盘缓存，**清除磁盘缓存**可清空本机当前用户的全部 Diffrail 主题缓存。重载页面、切换语言、闲置 30 分钟或退出进程会结束会话，保留已启用的磁盘缓存。
+**隐私**　密钥默认只在会话内存中，调用模型时只发给选定的服务。重载页面、切换语言、闲置 30 分钟或退出进程会结束会话。结束会话、清除主题缓存都会保留主动保存的模型设置。主题缓存不保存密钥或原始输入，但明文摘要可能包含敏感细节。**清除磁盘缓存**会移除当前用户的全部 Diffrail 主题缓存。
 
 生成时，选定范围内的文件名、原文或差异片段、上下文和统计信息会发送到配置的服务。逐块模式可能发送论文全文或整份项目源码。程序跳过常见凭据路径和已识别的二进制文件，并尝试遮盖常见密钥。过滤可能漏检，请先检查内容并确认服务可信。
 
@@ -139,7 +143,7 @@ go vet ./...
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
-node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs
+node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs tests/profile.cjs
 ```
 
-[MIT 许可证](LICENSE)
+[MIT 许可证](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.txt)

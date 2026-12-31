@@ -41,10 +41,14 @@
 #ai-selected, .ai-note, .ai-disclosure, #ai-cost, #ai-notice { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
 .ai-note { align-items: flex-start; margin: -7px 0 15px; gap: 5px }
 .ai-note svg { width: 13px; height: 13px; margin-top: 3px }
+#ai-profile-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -7px 0 14px }
+#ai-profile-actions button { height: 28px; font-size: 12px }
+#ai-delete-profile { margin-left: auto; padding-inline: 5px }
+#ai-delete-profile:hover { color: var(--red) }
 .ai-disclosure { margin: 0 0 14px; padding-top: 14px; border-top: 1px solid var(--edge) }
 #ai-cost { margin: -5px 0 17px }
 #ai-notice { color: var(--ink); margin: 0 0 12px }
-.ai-actions { gap: 10px }
+.ai-actions { gap: 10px; flex-wrap: wrap; justify-content: center }
 .ai-actions button { height: 35px; padding: 0 14px }
 #ai-generate { flex: 1 }
 #ai-forget { color: var(--muted); padding: 0 5px }
@@ -184,7 +188,6 @@
 }
 @media (max-width: 359px) {
   .source-pages>span:first-child { display: none }
-  .ai-actions { flex-wrap: wrap; justify-content: center }
   #ai-controls { padding-inline: 10px }
   #ai-controls button { padding: 0 6px }
 }

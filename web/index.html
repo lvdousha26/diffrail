@@ -178,9 +178,13 @@
             <input id="ai-model" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="256">
           </label>
           <label class="ai-field"><b>API Key</b>
-            <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096">
+            <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096" aria-describedby="ai-key-note">
           </label>
-          <p class="ai-note"><i data-icon="lock"></i><span data-t="The key stays in memory and expires after 30 minutes of inactivity."></span></p>
+          <div id="ai-profile-actions" hidden>
+            <button id="ai-save-profile" class="bordered" data-t="Save locally"></button>
+            <button id="ai-delete-profile" data-t="Delete saved settings" hidden></button>
+          </div>
+          <p class="ai-note"><i data-icon="lock"></i><span id="ai-key-note" data-t="The key stays in memory and expires after 30 minutes of inactivity."></span></p>
           <div class="ai-cache">
             <label><input type="checkbox" id="ai-persist" autocomplete="off" aria-describedby="ai-cache-note"><span data-t="Reuse topics across sessions"></span></label>
             <button id="ai-clear-cache" data-t="Clear disk cache"></button>

@@ -36,6 +36,7 @@ type summarySession struct {
 	memo            *full.Memo
 	quick           *quickMemo
 	providerID      string
+	savedID         string
 	disk            *topicCache
 	fullReview      bool
 	skipped         int
@@ -94,25 +95,35 @@ func (ss *summarySessions) expire(id string) {
 	}
 }
 
+// Called with ss.mu held. A different window or DSH process can replace or
+// delete the saved settings. Never silently switch a running review to them.
+func (ss *summarySessions) lookup(id string) *summarySession {
+	s := ss.entries[id]
+	if s != nil && s.savedID != "" && !currentProfile(s.savedID) {
+		ss.remove(id)
+		return nil
+	}
+	return s
+}
+
 func (ss *summarySessions) get(id string, forget bool) *summarySession {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	s := ss.entries[id]
+	if forget {
+		s := ss.entries[id]
+		ss.remove(id)
+		return s
+	}
+	s := ss.lookup(id)
 	if s != nil {
-		if forget {
-			ss.remove(id)
-		} else {
-			s.lastUse = time.Now()
-		}
+		s.lastUse = time.Now()
 	}
 	return s
 }
 
 type summaryConfig struct {
+	modelSettings
 	Session string `json:"session"`
-	BaseURL string `json:"baseUrl"`
-	Model   string `json:"model"`
-	Key     string `json:"key"`
 	Mode    string `json:"mode"`
 	Tag     string `json:"tag"`
 	Path    string `json:"path"`
@@ -129,7 +140,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	v := a.views[q.Mode]
 	if v == nil || (q.Lang != "zh" && q.Lang != "en") || q.Tag == "" ||
-		(q.Session != "" && (q.BaseURL != "" || q.Model != "" || q.Key != "")) {
+		(q.Session != "" && q.modelSettings != (modelSettings{})) {
 		fail(w, http.StatusBadRequest, "invalid AI settings")
 		return
 	}
@@ -168,19 +179,27 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(),
 		path: q.Path, revision: files[q.Path].Revision, fullReview: q.Full, skipped: skipped}
 	if q.Session != "" {
-		previous := ss.entries[q.Session]
+		previous := ss.lookup(q.Session)
 		if previous == nil {
 			fail(w, http.StatusGone, "AI session expired")
 			return
 		}
 		s.client = previous.client
 		s.providerID = previous.providerID
+		s.savedID = previous.savedID
 		if s.lang == previous.lang && s.mode == previous.mode && q.Persist == (previous.disk != nil) {
 			s.memo = previous.memo
 			s.quick = previous.quick
 		}
 		ss.remove(q.Session)
 	} else {
+		if q.SavedID != "" {
+			if err := q.restore(); err != nil {
+				profileFailure(w, err)
+				return
+			}
+			s.savedID = q.SavedID
+		}
 		client, err := provider.New(q.BaseURL, q.Model, q.Key)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())

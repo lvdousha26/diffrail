@@ -1,5 +1,6 @@
 import { $, element, language, t, toast } from './ui.mjs';
 import { fileRequest, post } from './api.mjs';
+import { ModelProfile } from './profile.mjs';
 import { SummaryTree } from './summary-tree.mjs';
 import { FullReview } from './full.mjs';
 import { TopicQuestions } from './ask.mjs';
@@ -9,9 +10,6 @@ import { blockPages, fileCount, pointSource, sourcePage, topics, tr } from './su
 const panel = $('summary');
 const content = $('ai-content');
 const scope = $('ai-scope');
-const key = $('ai-key');
-const base = $('ai-base');
-const model = $('ai-model');
 const persist = $('ai-persist');
 
 const usage = { calls: 0, total: 0, prompt: 0, completion: 0, unknown: 0, interrupted: 0 };
@@ -65,7 +63,7 @@ export class Summary {
     const openSource = (node, ref) => this.openReference(node, ref);
     this.questions = new TopicQuestions({ session: () => this.session, openSource, refresh, invalidate: e => this.invalidate(e) });
     this.risks = new ReviewRisks(openSource, e => this.invalidate(e));
-    model.placeholder = tr('填写服务商提供的模型名称', 'Model name from your provider');
+    this.profile = new ModelProfile(() => this.forget(), notice);
     $('ai-toggle').onclick = () => panel.hidden ? this.open() : this.close();
     $('ai-close').onclick = () => this.close();
     $('ai-settings').onclick = () => {
@@ -96,7 +94,7 @@ export class Summary {
     $('ai-clear-cache').onclick = () => this.clearCache();
     $('ai-prefetch').title = tr('预取当前层下的子主题，最多多发 4 次请求', 'Up to 4 extra requests for the next level');
     window.addEventListener('pagehide', () => {
-      key.value = '';
+      this.profile.clearKey();
       this.cancel();
       if (this.session) this.forget();
     });
@@ -125,7 +123,7 @@ export class Summary {
     this.cancel();
     if (!editing) this.auto(false);
     this.related();
-    key.value = '';
+    this.profile.clearKey();
     panel.hidden = true;
     this.risks.pause();
     this.onRendered?.();
@@ -174,13 +172,17 @@ export class Summary {
     this.choose(this.currentFile);
   }
 
-  lock(locked) {
-    base.readOnly = model.readOnly = key.disabled = persist.disabled = locked;
-    key.placeholder = locked ? tr('已在本机会话中配置', 'Configured for this session') :
-      tr('本机接口可留空', 'Optional for local servers');
+  lock(locked, savedId) {
+    this.profile.lock(locked, savedId);
+    persist.disabled = locked;
     $('ai-forget').hidden = !locked;
-    $('ai-forget').textContent = locked && persist.checked ?
-      tr('清除密钥与当前缓存', 'Clear key & source cache') : t('Clear key');
+    if (this.profile.data?.savedId) {
+      $('ai-forget').textContent = persist.checked ?
+        tr('结束会话并清除当前缓存', 'End session & clear source cache') : tr('结束会话', 'End session');
+    } else {
+      $('ai-forget').textContent = persist.checked ?
+        tr('清除密钥与当前缓存', 'Clear key & source cache') : t('Clear key');
+    }
   }
 
   async clearCache() {
@@ -206,7 +208,6 @@ export class Summary {
     this.questions.reset();
     this.session = this.tree = this.full = this.selection = this.last = null;
     this.auto(false);
-    key.value = '';
     this.lock(false);
     this.setup();
     if (!session) return;
@@ -273,6 +274,7 @@ export class Summary {
     this.method(this.every);
     this.choose(this.currentFile);
     notice(message);
+    this.profile.load();
   }
 
   update() {
@@ -311,6 +313,7 @@ export class Summary {
     this.tree = this.full = this.selection = this.last = null;
     if (e.status === 410) {
       this.session = null;
+      this.profile.expired();
       this.lock(false);
     }
     this.setup(e.status === 410 ? t('AI session expired') :
@@ -328,13 +331,8 @@ export class Summary {
     const revision = path && snapshot.files.find(f => f.path === path)?.revision;
     if (path && !revision || !snapshot.files.length) return;
     clearTimeout(this.autoTimer);
-    if (!this.session && !model.value.trim()) {
-      notice(t('invalid AI model'));
-      model.focus();
-      return;
-    }
-    const credentials = this.session ? { session: this.session } :
-      { baseUrl: base.value.trim(), model: model.value.trim(), key: key.value.trim() };
+    const credentials = this.session ? { session: this.session } : this.profile.credentials();
+    if (!credentials) return;
     const ticket = { mode, path, tag: snapshot.tag, revision, full, revisions: revisions(snapshot, path) };
     const previous = this.full;
     this.questions.pause();
@@ -353,10 +351,7 @@ export class Summary {
       this.selection = ticket;
       this.changed = this.full = this.last = null;
       this.freeze(null);
-      key.value = '';
-      base.value = base.value.trim();
-      model.value = model.value.trim();
-      this.lock(true);
+      this.lock(true, credentials.savedId);
       if (automatic && (!this.automatic || panel.hidden || document.hidden)) {
         this.tree = this.selection = null;
         this.setup(tr('已取消自动更新。', 'Automatic update canceled.'));
@@ -390,7 +385,7 @@ export class Summary {
         this.auto(false);
         $('ai-update').disabled = false;
         $('ai-delta').textContent = e.message;
-      } else notice(e.message);
+      } else this.profile.report(e);
     } finally {
       if (this.starting === ticket) this.freeze(null);
     }

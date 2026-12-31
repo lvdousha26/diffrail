@@ -68,6 +68,10 @@ In a local DSH Web session, click the Diffrail icon in the Files sidebar. The de
 
 Click the list icon (**Review by topic**) and enter an OpenAI-compatible Chat Completions base URL, model name and your API key. The model must support JSON mode. Enter a base such as `https://api.openai.com/v1` or a full endpoint ending in `/chat/completions`. Remote providers require HTTPS and a key. Loopback services can use HTTP and an empty key.
 
+**Remember model settings on Windows**　Click **Save locally** after filling in the fields. Next time you open **Review by topic**, Diffrail restores the URL and model and shows **Saved** in the empty key field. You can switch models at the same endpoint. Changing the endpoint requires entering a new key. To use new settings once, generate without saving. Saving and restoring make no model requests.
+
+The standalone viewer and viewers launched by DSH share one profile per Windows account. Diffrail encrypts the profile with [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) in `%LOCALAPPDATA%\Diffrail\model.dpapi`. Other programs running as the same user may be able to decrypt it. Use temporary settings on shared accounts. **Delete saved settings** removes the profile and keeps cached topics. Other operating systems use temporary settings only.
+
 Choose **Current file** or **All changes**. The latter includes files hidden by filters. Expect two to four topics, or one for a single block. Each title names the change and the next sentence explains its effect.
 
 Hover over a changed line to highlight its topic. Pause over a topic to bring its code into view. In the topic panel, turn the wheel one notch to move to the next or previous available topic. Click a title to drill down up to four levels. The breadcrumb takes you back to any ancestor.
@@ -94,9 +98,9 @@ Only sending a question calls the model, with up to 512 output tokens. The meter
 
 **Updating a review**. Editing pauses review. After a save or external write, topics tied to changed files are marked out of date. Other branches remain available. Click **Update changes** to refresh. Every block reuses unchanged blocks and intact subtrees. Quick sample reuses groups for identical model inputs. Optional **Auto-update** sends fresh changes after about three quiet seconds with the panel visible. It can incur additional charges. Closing the panel disables it. The comparison follows HEAD. When a branch advances, a notice lists previously changed paths affected by the net commit diff. A history lookup timeout skips the notice.
 
-**Reuse topics across sessions.** By default, summaries stay in memory. Opt in during setup to save quick groups, completed trees and content fingerprints in `diffrail-topics` under your user cache directory (`%LOCALAPPDATA%\diffrail-topics` on Windows). Next time, enter the same endpoint and model, select the same scope and opt in again. Diffrail checks the source, comparison, language and content before linking summaries to current lines. Imports match the same static snapshot. Older entries are evicted above roughly 128 MiB or 2,048 entries.
+**Reuse topics across sessions.** By default, summaries stay in memory. Opt in during setup to save quick groups, completed trees and content fingerprints in `diffrail-topics` under your user cache directory (`%LOCALAPPDATA%\diffrail-topics` on Windows). Next time, use the same endpoint and model, select the same scope and opt in again. Diffrail checks the source, comparison, language and content before linking summaries to current lines. Imports match the same static snapshot. Older entries are evicted above roughly 128 MiB or 2,048 entries.
 
-**Privacy.** The API key stays in session memory and goes only to your provider. The disk cache excludes keys and raw inputs. Summaries are plain text and can contain sensitive details. **Clear key & source cache** removes persisted topics for this source. **Clear disk cache** removes all Diffrail topics saved under your user account. Reloading, changing language, quitting or 30 idle minutes ends the session and leaves saved topics on disk.
+**Privacy.** Keys stay in memory by default and go only to the selected provider when you run a review. Reloading, changing language, quitting or 30 idle minutes ends the session. Ending a session or clearing the topic cache keeps any settings you explicitly saved. The topic cache excludes keys and raw inputs. Summaries are plain text and can contain sensitive details. **Clear disk cache** removes all Diffrail topics saved under your user account.
 
 Generating a review can send filenames, text or diff excerpts, headings and counts to your chosen provider. Every block may send a whole paper or project. Diffrail skips known binary and common credential files and masks some credential formats. Filters can miss secrets. Check the content and use a trusted service.
 
@@ -139,7 +143,7 @@ Use `dist/diffrail.exe` as the output name on Windows. Frontend tests require No
 node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
-node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs
+node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs tests/profile.cjs
 ```
 
-[MIT license](LICENSE)
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

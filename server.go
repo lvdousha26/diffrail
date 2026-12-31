@@ -99,6 +99,7 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	mux.HandleFunc("POST /api/lines", a.file)
 	mux.HandleFunc("POST /api/read", a.file)
 	mux.HandleFunc("POST /api/save", a.file)
+	mux.HandleFunc("POST /api/ai/profile", modelProfile)
 	mux.HandleFunc("POST /api/ai/start", a.startSummary)
 	mux.HandleFunc("POST /api/ai/plan", a.summary)
 	mux.HandleFunc("POST /api/ai/step", a.summary)
