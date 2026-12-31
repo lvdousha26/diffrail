@@ -1,4 +1,5 @@
 import { $, element, icon, t, readPref, remember, toast } from './ui.mjs';
+import { ReadingOffsets } from './diff.mjs';
 
 const compact = matchMedia('(max-width: 820px)');
 const files = $('files');
@@ -36,16 +37,17 @@ export class Rail {
   viewed = new Map();
   hideReviewed = false;
   buttons = new Map();
+  relatedPaths = new Set();
 
   constructor(onSelect) {
     this.onSelect = onSelect;
-    $('filter').oninput = () => this.draw();
+    $('filter').oninput = () => this.draw(true);
     $('filter').onkeydown = e => {
       if (e.isComposing) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         $('filter').value = '';
-        this.draw();
+        this.draw(true);
         $('filter').blur();
         if (overlay()) railVisible(false);
       } else if (e.key === 'Enter' && this.shown.length) {
@@ -60,6 +62,22 @@ export class Rail {
     };
     $('toggle-rail').onclick = () => railVisible(document.body.classList.contains('hide-rail'));
     $('shade').onclick = $('close-rail').onclick = () => railVisible(false);
+    files.onscroll = () => this.drawWindow();
+    new ResizeObserver(() => {
+      if (this.pending && files.clientHeight) this.reveal(this.pending);
+      this.drawWindow();
+    }).observe(files);
+    files.onkeydown = event => {
+      if (!this.window || event.key !== 'Tab' || event.altKey || event.metaKey || event.ctrlKey) return;
+      const index = this.positions.get(event.target.dataset.entry);
+      const next = this.rows[index + (event.shiftKey ? -1 : 1)];
+      // Preserve native tab order when scrolling has left focus far away.
+      if (next && !this.buttons.has(next.key)) {
+        event.preventDefault();
+        this.reveal(next.key);
+        this.buttons.get(next.key)?.focus();
+      }
+    };
     compact.onchange = narrow.onchange = () => this.fit();
     this.fit();
 
@@ -147,8 +165,9 @@ export class Rail {
     else button.append(glyph);
   }
 
-  draw() {
+  draw(filterChanged = false) {
     const query = $('filter').value.trim().toLowerCase();
+    const focused = files.contains(document.activeElement) && document.activeElement.dataset.entry;
     const groups = new Map();
     for (const file of this.all) {
       if (this.hideReviewed && this.viewed.has(file.path)) continue;
@@ -157,49 +176,113 @@ export class Rail {
       if (!groups.has(dir)) groups.set(dir, []);
       groups.get(dir).push(file);
     }
-    const list = document.createDocumentFragment();
+    this.rows = [];
     this.shown = [];
     this.buttons.clear();
     for (const [dir, group] of groups) {
       if (dir) {
         const collapsed = !query && this.folders.has(dir);
-        const folder = element('button', 'folder');
-        folder.title = dir;
-        folder.setAttribute('aria-expanded', !collapsed);
-        folder.append(icon(collapsed ? 'right' : 'down'), icon('folder'), element('span', '', dir));
-        folder.onclick = () => {
-          if (collapsed) this.folders.delete(dir);
-          else this.folders.add(dir);
-          this.draw();
-        };
-        list.append(folder);
+        this.rows.push({ key: dir + '/', dir, collapsed });
         if (collapsed) continue;
       }
       for (const file of group) {
         this.shown.push(file);
-        const btn = element('button', 'file' + (dir ? ' nested' : ''));
-        btn.title = file.reading ? file.path : statusLabel(file) + ' · ' + (file.oldPath ? file.oldPath + ' → ' : '') + file.path;
-        const label = element('span', 'filename', file.path.slice(dir ? dir.length + 1 : 0));
-        this.paintReview(btn, file);
-        btn.append(label);
-        if (!file.reading) {
-          const type = file.status === 'U' ? '!' : file.status;
-          const badge = element('span', 'status s-' + file.status.replace('?', 'new'), type);
-          badge.title = statusLabel(file);
-          btn.append(stats(file.added, file.deleted), badge);
-        }
-        btn.onclick = () => this.select(file);
-        list.append(btn);
-        this.buttons.set(file.path, btn);
+        this.rows.push({ key: file.path, dir, file });
       }
     }
-    if (!this.shown.length) {
-      const text = this.hideReviewed && this.viewed.size === this.all.length && this.all.length
-        ? 'Everything reviewed' : 'No matching files';
-      if (this.all.length || query) list.append(element('div', 'empty-files', t(text)));
+    this.window = this.positions = this.offsets = null;
+    if (filterChanged && query) files.scrollTop = 0;
+    if (this.rows.length > 300) {
+      this.positions = new Map(this.rows.map(({ key }, i) => [key, i]));
+      // #files buttons are 32px high, with 6px above and 2px below folders.
+      this.offsets = new ReadingOffsets(this.rows.length, 32);
+      this.offsets.measure(0, this.rows.map(row => row.file ? 32 : 40));
+      this.window = element('div', 'file-window');
+      this.window.style.height = this.offsets.at(this.rows.length) + 'px';
+      files.replaceChildren(this.window);
+      this.drawWindow();
+    } else {
+      const list = document.createDocumentFragment();
+      for (const row of this.rows) list.append(this.button(row));
+      if (!this.rows.length && (this.all.length || query)) {
+        const done = this.hideReviewed && this.viewed.size === this.all.length && this.all.length;
+        list.append(element('div', 'empty-files', t(done ? 'Everything reviewed' : 'No matching files')));
+      }
+      files.replaceChildren(list);
     }
-    files.replaceChildren(list);
-    this.highlight(this.path);
+    this.highlight(this.path, filterChanged && !query);
+    if (focused) this.buttons.get(focused)?.focus({ preventScroll: true });
+  }
+
+  button({ key, dir, file, collapsed }) {
+    const btn = element('button', file ? (dir ? 'file nested' : 'file') : 'folder');
+    btn.dataset.entry = key;
+    this.buttons.set(key, btn);
+    if (!file) {
+      btn.title = dir;
+      btn.setAttribute('aria-expanded', !collapsed);
+      btn.append(icon(collapsed ? 'right' : 'down'), icon('folder'), element('span', '', dir));
+      btn.onclick = () => {
+        if (collapsed) this.folders.delete(dir);
+        else this.folders.add(dir);
+        this.draw();
+      };
+      return btn;
+    }
+    btn.title = file.reading ? key : statusLabel(file) + ' · ' + (file.oldPath ? file.oldPath + ' → ' : '') + key;
+    this.paintReview(btn, file);
+    btn.append(element('span', 'filename', key.slice(dir ? dir.length + 1 : 0)));
+    if (!file.reading) {
+      const type = file.status === 'U' ? '!' : file.status;
+      const badge = element('span', 'status s-' + file.status.replace('?', 'new'), type);
+      badge.title = statusLabel(file);
+      btn.append(stats(file.added, file.deleted), badge);
+    }
+    if (key === this.path) btn.setAttribute('aria-current', 'true');
+    if (this.relatedPaths.has(key)) btn.classList.add('related');
+    btn.onclick = () => this.select(file);
+    return btn;
+  }
+
+  drawWindow() {
+    if (!this.window) return;
+    const start = Math.max(0, this.offsets.rowAt(files.scrollTop) - 8);
+    const end = Math.min(this.rows.length, this.offsets.rowAt(files.scrollTop + files.clientHeight) + 9);
+    // Keep overlapping buttons in place so scrolling does not cancel a
+    // click or drop keyboard focus. Only the focused row can stay pinned.
+    let next = null;
+    for (const [key, button] of this.buttons) {
+      const i = this.positions.get(key);
+      if (i >= start && i < end) continue;
+      if (button === document.activeElement) {
+        if (i >= end) next = button;
+        continue;
+      }
+      button.remove();
+      this.buttons.delete(key);
+    }
+    for (let i = end - 1; i >= start; i--) {
+      const row = this.rows[i];
+      let button = this.buttons.get(row.key);
+      if (!button) {
+        button = this.button(row);
+        button.style.top = this.offsets.at(i) + 'px';
+        this.window.insertBefore(button, next);
+      }
+      next = button;
+    }
+  }
+
+  reveal(key) {
+    this.pending = files.clientHeight ? null : key;
+    if (this.pending) return;
+    if (!this.window) return this.buttons.get(key)?.scrollIntoView({ block: 'nearest' });
+    const index = this.positions.get(key);
+    if (index === undefined) return;
+    const top = this.offsets.at(index), bottom = this.offsets.at(index + 1);
+    if (top < files.scrollTop) files.scrollTop = top;
+    else if (bottom > files.scrollTop + files.clientHeight) files.scrollTop = bottom - files.clientHeight;
+    this.drawWindow();
   }
 
   highlight(path, scroll = false) {
@@ -208,12 +291,12 @@ export class Rail {
     const active = this.buttons.get(path);
     active?.setAttribute('aria-current', 'true');
     $('review').setAttribute('aria-pressed', this.viewed.has(path));
-    if (scroll) active?.scrollIntoView({ block: 'nearest' });
+    if (scroll) this.reveal(path);
   }
 
   related(paths = []) {
-    for (const el of files.querySelectorAll('.related')) el.classList.remove('related');
-    for (const path of paths) this.buttons.get(path)?.classList.add('related');
+    this.relatedPaths = new Set(paths);
+    for (const [key, button] of this.buttons) button.classList.toggle('related', this.relatedPaths.has(key));
   }
 
   select(file) {
@@ -229,7 +312,11 @@ export class Rail {
     for (let step = 0; step < n; step++) {
       i = (i + delta + n) % n;
       const file = this.shown[i];
-      if (!unread || (!this.viewed.has(file.path) && file.path !== this.path)) return this.select(file);
+      if (unread && (this.viewed.has(file.path) || file.path === this.path)) continue;
+      const moveFocus = this.window && files.contains(document.activeElement);
+      this.select(file);
+      if (moveFocus && this.path === file.path) this.buttons.get(file.path)?.focus({ preventScroll: true });
+      return;
     }
     toast('No other unread files');
   }

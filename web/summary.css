@@ -31,10 +31,17 @@
 .ai-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px }
 .ai-field b { font-size: 12.5px }
 .ai-field .switch button { flex: 1; height: 29px; font-size: 13px }
-#summary input {
+#ai-method button {
+  align-self: stretch; padding: 4px 5px; min-height: 29px; height: auto;
+  white-space: normal; line-height: 1.2;
+}
+.ai-model-row { display: flex; gap: 12px }
+.ai-model-row label:first-child { flex: 1; min-width: 0 }
+#summary input, #ai-context {
   min-width: 0; border: 1px solid var(--border); background: var(--paper); border-radius: 6px;
   height: 35px; padding: 0 10px; font: 13px var(--mono);
 }
+#ai-context { min-width: 92px; font-family: var(--sans) }
 #summary input::placeholder { font: 12px var(--sans); color: var(--faint) }
 #summary input:disabled, #summary input:read-only { color: var(--muted); background: var(--rail-bg) }
 #summary input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--tint) }

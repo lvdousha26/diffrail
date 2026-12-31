@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/lvdousha26/diffrail/internal/command"
 )
 
 const (
@@ -168,6 +170,7 @@ func (r *Repo) gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 		"-c", "core.quotePath=false", "-c", "color.ui=false",
 	}
 	cmd := exec.CommandContext(ctx, "git", append(flags, args...)...)
+	command.Hide(cmd)
 	cmd.Dir = r.Dir
 	cmd.WaitDelay = time.Second
 	cmd.Env = gitEnv()

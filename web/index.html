@@ -156,9 +156,10 @@
         <nav id="ai-trail" data-tip="Review history" hidden></nav>
         <section id="ai-setup">
           <div class="ai-field">
-            <b data-t="Review method"></b>
-            <div class="switch">
+            <b id="ai-method-label" data-t="Review method"></b>
+            <div class="switch" id="ai-method" role="group" aria-labelledby="ai-method-label">
               <button id="ai-quick" data-t="Quick sample" aria-pressed="true"></button>
+              <button id="ai-smart" data-t="Smart overview" aria-pressed="false"></button>
               <button id="ai-full" data-t="Every block" aria-pressed="false"></button>
             </div>
           </div>
@@ -174,9 +175,20 @@
           <label class="ai-field"><b data-t="API base URL"></b>
             <input type="url" id="ai-base" value="https://api.openai.com/v1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="2048">
           </label>
-          <label class="ai-field"><b data-t="Model"></b>
-            <input id="ai-model" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="256">
-          </label>
+          <div class="ai-model-row">
+            <label class="ai-field"><b data-t="Model"></b>
+              <input id="ai-model" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="256">
+            </label>
+            <label class="ai-field" hidden><b data-t="Context window"></b>
+              <select id="ai-context">
+                <option value="8192">8K</option>
+                <option value="16384">16K</option>
+                <option value="32768">32K</option>
+                <option value="65536" selected>64K</option>
+                <option value="131072">128K</option>
+              </select>
+            </label>
+          </div>
           <label class="ai-field"><b>API Key</b>
             <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096" aria-describedby="ai-key-note">
           </label>

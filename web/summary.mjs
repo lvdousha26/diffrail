@@ -11,6 +11,7 @@ const panel = $('summary');
 const content = $('ai-content');
 const scope = $('ai-scope');
 const persist = $('ai-persist');
+const methods = ['quick', 'smart', 'full'];
 
 const usage = { calls: 0, total: 0, prompt: 0, completion: 0, unknown: 0, interrupted: 0 };
 
@@ -76,8 +77,7 @@ export class Summary {
     $('ai-current').onclick = () => this.choose(true);
     $('ai-demand').onclick = () => this.mode(false);
     $('ai-prefetch').onclick = () => this.mode(true);
-    $('ai-quick').onclick = () => this.method(false);
-    $('ai-full').onclick = () => this.method(true);
+    for (const name of methods) $('ai-' + name).onclick = () => this.method(name);
     $('ai-generate').onclick = () => this.start();
     $('ai-stop').onclick = () => {
       this.auto(false);
@@ -105,14 +105,18 @@ export class Summary {
       }
       if (this.automatic) this.auto(true);
     });
-    this.method(false);
+    this.method('quick');
     this.lock(false);
   }
 
-  open(settings = false) {
+  showPanel() {
     panel.hidden = false;
     $('ai-toggle').setAttribute('aria-expanded', 'true');
     this.fit();
+  }
+
+  open(settings = false) {
+    this.showPanel();
     if (settings || !this.tree && this.page !== 'source') this.setup();
     else this.display(this.page);
     if (this.automatic) this.auto(true);
@@ -156,7 +160,7 @@ export class Summary {
       this.lock(false);
       this.auto(false);
       this.display('setup');
-      this.method(this.every);
+      this.method();
     }
     this.reading?.abort();
     this.reading = null;
@@ -235,20 +239,21 @@ export class Summary {
     $('ai-generate').disabled = !!this.starting || !snapshot?.files.length || current && !active;
   }
 
-  method(every) {
-    this.every = every;
-    pressed('ai-full', every);
-    pressed('ai-quick', !every);
-    $('ai-controls').hidden = every;
-    $('ai-generate').textContent = t(every ? 'Estimate usage' : 'Generate summary');
+  method(name = this.reviewMethod) {
+    this.reviewMethod = name;
+    const estimate = name !== 'quick';
+    for (const key of methods) pressed('ai-' + key, name === key);
+    $('ai-context').closest('label').hidden = name !== 'smart';
+    $('ai-controls').hidden = estimate;
+    $('ai-generate').textContent = t(estimate ? 'Estimate usage' : 'Generate summary');
     if (this.reader) {
-      $('ai-disclosure').textContent = every ?
-        tr('先在本机估算。确认后将分批发送文件名和全部可读内容，请先检查敏感信息。',
-          'The estimate is local. Starting sends filenames and all readable content in batches. Check for secrets first.') :
+      $('ai-disclosure').textContent = estimate ?
+        tr('先在本机估算。确认后将发送文件名和全部可读内容，请先检查敏感信息。',
+          'The estimate is local. Starting sends filenames and all readable content. Check for secrets first.') :
         tr('生成时将把文件名和抽样内容发到上方接口，请先检查敏感信息。',
           'Generating sends filenames and selected excerpts to this provider. Check for secrets first.');
     } else {
-      $('ai-disclosure').textContent = every ?
+      $('ai-disclosure').textContent = estimate ?
         tr('估算在本机完成。确认后将发送所选文件名和全部可读改动，请先检查敏感信息。',
           'The estimate is local. Starting sends filenames and all eligible changes. Check for secrets first.') :
         t('Generating sends filenames and change excerpts to this provider. Check for secrets first.');
@@ -260,7 +265,10 @@ export class Summary {
     this.prefetch = enabled;
     pressed('ai-demand', !enabled);
     pressed('ai-prefetch', enabled);
-    $('ai-cost').textContent = this.every ?
+    $('ai-cost').textContent = this.reviewMethod === 'smart' ?
+      tr('能一次读完就先生成概览，展开时再补充细节。内容过多时分批总结。',
+        'Get an overview in one request, then expand topics on demand. Larger inputs run in batches.') :
+      this.reviewMethod === 'full' ?
       tr('小改动一次建树，大改动最多 3 批并发，再合并摘要。', 'One request for small reviews. Larger reviews run up to 3 batches at once, then merge summaries.') : enabled ?
       tr('每层最多多发 4 次请求，打开子主题更快。', 'Up to 4 extra requests per level for faster navigation.') :
       tr('先请求一次，展开新主题时再计费。', 'One initial request. Opening a new topic may incur another charge.');
@@ -271,7 +279,7 @@ export class Summary {
     this.cancel();
     this.auto(false);
     this.display('setup');
-    this.method(this.every);
+    this.method();
     this.choose(this.currentFile);
     notice(message);
     this.profile.load();
@@ -284,7 +292,7 @@ export class Summary {
       this.reader = this.kind === 'project' || this.kind === 'document';
       if (this.kind) this.auto(false);
       $('ai-trail').setAttribute('aria-label', this.reader ? tr('阅读路径', 'Reading path') : t('Review history'));
-      if (this.page === 'setup') this.method(this.every);
+      if (this.page === 'setup') this.method();
     }
     if (this.starting && !matches(this.starting, snapshot, mode)) this.cancel();
     if (this.selection && (!snapshot || this.selection.observed !== snapshot.tag) &&
@@ -324,7 +332,11 @@ export class Summary {
     const { active, snapshot, mode } = this.state();
     if (this.starting || !snapshot || update && (!this.selection || this.kind) || !update && this.currentFile && !active) return;
     const path = update ? this.selection.path : this.currentFile ? active.path : '';
-    const full = update ? this.selection.full : this.every;
+    // Updates belong to the original selection, even after a trip to settings.
+    const review = update ? this.selection.review : this.reviewMethod === 'smart' ?
+      { full: true, smart: true, contextTokens: Number($('ai-context').value) } :
+      { full: this.reviewMethod === 'full' };
+    const { full } = review;
     // A manual estimate starts a new approval cycle. A subsequent write
     // cannot silently run that plan or restart the previous token budget.
     if (full && !automatic) this.auto(false);
@@ -333,15 +345,15 @@ export class Summary {
     clearTimeout(this.autoTimer);
     const credentials = this.session ? { session: this.session } : this.profile.credentials();
     if (!credentials) return;
-    const ticket = { mode, path, tag: snapshot.tag, revision, full, revisions: revisions(snapshot, path) };
-    const previous = this.full;
+    const ticket = { mode, path, tag: snapshot.tag, revision, review, revisions: revisions(snapshot, path) };
+    const previous = automatic ? this.full : null;
     this.questions.pause();
     this.freeze(ticket);
     $('ai-update').disabled = true;
     notice();
     try {
       // Creating the local session is separate from spending the first request.
-      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, full, persist: persist.checked });
+      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, ...review, persist: persist.checked });
       if (this.starting !== ticket) {
         post('ai/forget', { session: info.session }).catch(() => {});
         return;
@@ -365,14 +377,14 @@ export class Summary {
       this.tree.local = full;
       if (full) {
         this.full = new FullReview(info, usage, () => this.fullProgress(), e => this.invalidate(e));
-        if (automatic && previous?.limit) {
-          const remaining = previous.limit - previous.progress.spent;
+        if (previous?.limit) {
+          const remaining = previous.limit - (previous.progress?.spent ?? 0);
           $('full-budget').value = Math.max(1, remaining);
           if (remaining <= 0) this.auto(false);
         }
         this.display('full');
         this.autoRunning = automatic && this.automatic;
-        this.full.run(automatic && this.automatic);
+        this.full.run(this.autoRunning, previous?.approvedStrategy);
         return;
       }
       this.display('tree');
@@ -412,12 +424,13 @@ export class Summary {
     if (!request) this.autoRunning = false;
     if (stage === 'paused' && this.full.paying && this.full.limit) this.auto(false);
     if (stage === 'done') {
+      this.tree.local = progress.strategy !== 'direct';
       this.tree.current.groups = progress.groups;
       this.counts = progress;
       this.display('tree');
       return;
     }
-    if (stage === 'budget' || stage === 'error') this.auto(false);
+    if (stage === 'budget' || stage === 'error' || stage === 'ready') this.auto(false);
     this.full.draw(false);
     $('ai-stop').hidden = !request;
     showUsage();
@@ -504,7 +517,8 @@ export class Summary {
     $('ai-back').hidden = page === 'full' || (page === 'tree' ? this.tree.trail.length <= 1 : !this.tree);
     $('ai-title').hidden = page === 'tree';
     const sourceTitle = this.reader ? 'Source' : 'Changed lines';
-    $('ai-title').textContent = t(page === 'source' ? sourceTitle : page === 'full' ? 'Every block' : 'AI settings');
+    const reviewTitle = this.selection?.review.smart ? 'Smart overview' : 'Every block';
+    $('ai-title').textContent = t(page === 'source' ? sourceTitle : page === 'full' ? reviewTitle : 'AI settings');
     panel.setAttribute('aria-labelledby', page === 'tree' ? 'ai-scope' : 'ai-title');
     if (page === 'tree') $('ai-title').after($('ai-controls'));
     else $('ai-cost').before($('ai-controls'));
@@ -597,7 +611,8 @@ export class Summary {
     const { active, snapshot, mode } = this.state();
     if (!snapshot || !node && !active) return;
     this.cancel();
-    if (panel.hidden) this.open();
+    // Local paging shares the panel, but never needs the model profile.
+    if (panel.hidden) this.showPanel();
     if (!node) {
       localFile ??= active;
       this.local = { path: localFile.path, revision: localFile.revision, mode };

@@ -63,18 +63,20 @@ func (n *Node) Sources() []outline.Scope {
 		return []outline.Scope{n.scope}
 	}
 	var leaves []outline.Scope
-	var collect func(*Node)
-	collect = func(node *Node) {
+	visitLeaves(n.Children, func(leaf *Node) {
+		leaves = append(leaves, leaf.scope)
+	})
+	return outline.MergeScopes(leaves)
+}
+
+func visitLeaves(nodes []*Node, visit func(*Node)) {
+	for _, node := range nodes {
 		if len(node.Children) == 0 {
-			leaves = append(leaves, node.scope)
-			return
-		}
-		for _, child := range node.Children {
-			collect(child)
+			visit(node)
+		} else {
+			visitLeaves(node.Children, visit)
 		}
 	}
-	collect(n)
-	return outline.MergeScopes(leaves)
 }
 
 // Distribute the tail over the other batches. With 13 children this yields
@@ -108,6 +110,7 @@ func (j *Job) mergeInput() ([]provider.Item, string) {
 	for i, node := range children {
 		items[i] = provider.Item{ID: i + 1, Label: node.Title, Evidence: node.Impact}
 	}
+	addLeafQuotes(j.lang, items, children)
 	outline.AddRelationHints(items, signalsOf(children), batchBytes)
 	data, _ := json.Marshal(items) // Only string, integer and boolean fields.
 	digest := sha256.Sum256(data)

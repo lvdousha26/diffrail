@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/lvdousha26/diffrail/internal/affinity"
@@ -29,12 +30,16 @@ var ErrLimit = errors.New("too many changes for full review")
 // source code. A completed request releases its batch immediately.
 type packet struct {
 	data   []byte
+	retry  []provider.Item
 	nodes  []*Node
 	cost   int
 	failed bool
 }
 
 func (p packet) unpack() ([]provider.Item, error) {
+	if p.retry != nil {
+		return p.retry, nil
+	}
 	reader := flate.NewReader(bytes.NewReader(p.data))
 	defer reader.Close()
 	var items []provider.Item
@@ -44,6 +49,33 @@ func (p packet) unpack() ([]provider.Item, error) {
 		return nil, errors.New("invalid local batch")
 	}
 	return items, nil
+}
+
+// Only the at-most-three interrupted packets need to retain unpacked input.
+// Drop the compressed copy and all accepted rows. IDs are local to a request.
+func (p packet) missing(items []provider.Item) packet {
+	next := packet{failed: p.failed}
+	for i, node := range p.nodes {
+		if node.Title == "" {
+			item := items[i]
+			item.ID = len(next.nodes) + 1
+			next.nodes = append(next.nodes, node)
+			next.retry = append(next.retry, item)
+		}
+	}
+	return next
+}
+
+// Keep relationship hints out of stored labels. Their references are valid
+// only in the original TREE, never in a smaller BLOCKS retry.
+func treeInput(items []provider.Item, nodes []*Node) []provider.Item {
+	remaining := batchBytes
+	for _, item := range items {
+		remaining -= len(item.Label) + len(item.Evidence)
+	}
+	hinted := slices.Clone(items)
+	outline.AddRelationHints(hinted, signalsOf(nodes), remaining)
+	return hinted
 }
 
 type scan struct {
@@ -66,8 +98,7 @@ func (s *scan) flush(j *Job) error {
 	var cost int
 	var err error
 	if j.treeRequest() {
-		outline.AddRelationHints(s.items, signalsOf(s.nodes), batchBytes-s.size)
-		cost, err = j.client.EstimateTree(j.lang, s.items)
+		cost, err = j.client.EstimateTree(j.lang, treeInput(s.items, s.nodes))
 	} else {
 		cost, err = j.client.Estimate(j.lang, s.items, false)
 	}
@@ -119,7 +150,7 @@ func (s *scan) add(j *Job, block outline.Block) error {
 	}
 	item := block.Item
 	size := len(item.Label) + len(item.Evidence)
-	if len(s.items) == provider.MaxItems || s.size+size > batchBytes {
+	if len(s.items) == provider.MaxItems || s.size+size > batchBytes || j.splitPacket(s.items, item, s.size+size) {
 		if err := s.flush(j); err != nil {
 			return err
 		}

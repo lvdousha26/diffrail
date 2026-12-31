@@ -1,16 +1,26 @@
 import { $, language, t } from './ui.mjs';
 import { post } from './api.mjs';
-import { tr } from './summary-view.mjs';
+import { fileCount, tr } from './summary-view.mjs';
 
 const budget = $('full-budget');
 const button = $('full-run');
 const fmt = n => n.toLocaleString(language);
 
 export function coverage(p) {
-  return tr(`已覆盖 ${p.covered} / ${p.total} 块`, `${p.covered} / ${p.total} blocks covered`) +
-    (p.reused ? tr(` · 复用 ${p.reused}`, ` · ${p.reused} reused`) : '') +
-    tr(` · 跳过 ${p.skipped} 个文件 · 失败 ${p.failed} 块`,
-      ` · ${p.skipped} file${p.skipped === 1 ? '' : 's'} skipped · ${p.failed} failed`);
+  const reused = p.reused && tr(`复用 ${p.reused} 块`, `${p.reused} reused`);
+  const skipped = tr(`跳过 ${fileCount(p.skipped)}`, `${fileCount(p.skipped)} skipped`);
+  if (p.strategy === 'direct') {
+    const details = p.groups?.some(g => g.expandable);
+    return [
+      tr(`纳入 ${p.total} 块`, `${p.total} block${p.total === 1 ? '' : 's'} included`),
+      reused, skipped,
+      details && tr('展开新主题可能另计用量', 'Expanding new topics may cost extra'),
+    ].filter(Boolean).join(' · ');
+  }
+  return [
+    tr(`已覆盖 ${p.covered} / ${p.total} 块`, `${p.covered} / ${p.total} blocks covered`),
+    reused, skipped, tr(`失败 ${p.failed} 块`, `${p.failed} failed`),
+  ].filter(Boolean).join(' · ');
 }
 
 // Plan never calls a provider. Every paid request follows an explicit run,
@@ -39,10 +49,16 @@ export class FullReview {
     this.render();
   }
 
-  async run(send = false) {
+  async run(send = false, previousStrategy) {
     if (this.request || this.stage === 'done') return;
     if (send && !budget.reportValidity()) return;
     const limit = Number(budget.value);
+    // Another edit can interrupt even the first local scan. Carry consent
+    // and the unspent budget independently of this job's transient progress.
+    if (send) {
+      this.approvedStrategy = previousStrategy;
+      this.limit = limit;
+    }
     const request = this.request = new AbortController();
     const { signal } = request;
     const { session } = this.info;
@@ -59,13 +75,21 @@ export class FullReview {
         if (p.phase === 'scan') this.render();
       } while (p.phase === 'scan');
       this.planned = true;
+      // A larger update can turn a single request into a batch job.
+      // Pause at the estimate before changing what the user approved.
+      if (previousStrategy === 'direct' && p.strategy !== 'direct' && p.estimate) {
+        this.error = tr('内容已超出单次概览范围。请确认分批总结的用量。',
+          'The update no longer fits a single overview. Check the batch estimate before starting.');
+        send = false;
+      }
       if (!p.total || !send) {
         this.stage = p.total ? 'ready' : 'empty';
         return;
       }
-      this.limit = limit;
+      // A free cache hit does not authorize a different paid strategy later.
+      if (p.strategy !== 'cached') this.approvedStrategy = p.strategy;
       do {
-        this.stage = p.covered === p.total ? 'merge' : 'run';
+        this.stage = p.strategy !== 'direct' && p.covered === p.total ? 'merge' : 'run';
         this.render();
         this.paying = p.nextCost > 0;
         p = await post('ai/step', { session, cursor: p.cursor, budget: limit }, signal);
@@ -101,19 +125,23 @@ export class FullReview {
     if (compact) return;
 
     const scanning = stage === 'scan';
+    const direct = p?.strategy === 'direct';
     const bar = $('full-bar');
     bar.max = Math.max(1, scanning ? this.info.files : p?.total || 0);
     bar.value = scanning ? p?.scanned || 0 : p?.covered || 0;
     const titles = {
       scan: tr(`本地扫描 · ${p?.scanned || 0} / ${this.info.files} 个文件`,
         `Scanning locally · ${p?.scanned || 0} / ${this.info.files} files`),
-      ready: p?.strategy === 'tree' ? tr('一次生成主题树', 'Single-request tree') :
-        p?.estimate ? tr('分批总结', 'Batched review') : tr('全部可复用', 'Ready from cache'),
-      run: p?.strategy === 'tree' ? tr('正在生成主题树', 'Building the topic tree') : tr('正在逐块总结', 'Summarizing blocks'),
+      ready: !p?.estimate ? tr(direct ? '概览可复用' : '全部可复用', 'Ready from cache') :
+        direct ? tr('一次生成概览', 'Single-request overview') :
+        p.strategy === 'tree' ? tr('一次生成主题树', 'Single-request tree') : tr('分批总结', 'Batched review'),
+      run: direct ? tr('正在生成概览', 'Generating overview') :
+        p?.strategy === 'tree' ? tr('正在生成主题树', 'Building the topic tree') : tr('正在逐块总结', 'Summarizing blocks'),
       merge: tr('正在合并主题', 'Combining topics'),
-      budget: tr('下一批将超出预算，已暂停', 'Paused before exceeding your budget'),
+      budget: tr('预计用量超出预算，已暂停', 'Paused before exceeding your budget'),
       paused: tr('已停止，可从上次进度继续', 'Stopped · progress saved'),
-      error: p?.total && p.covered === p.total ? tr('合并失败', 'Could not combine topics') :
+      error: direct ? tr('概览未完成', 'Overview incomplete') :
+        p?.total && p.covered === p.total ? tr('合并失败', 'Could not combine topics') :
         tr('本批未完成', 'Batch incomplete'),
       empty: tr('没有可总结的文本，已跳过敏感或无法读取的文件。', 'No text to summarize. Sensitive or unreadable files are skipped.'),
     };
@@ -122,16 +150,20 @@ export class FullReview {
     $('full-estimate').textContent = this.planned ? [
       tr(`预计约 ${fmt(p.estimate)} tokens`, `About ${fmt(p.estimate)} tokens`),
       p.spent && tr(`已用约 ${fmt(p.spent)}`, `~${fmt(p.spent)} used`),
-      p.nextCost && p.strategy !== 'tree' && tr(`下一批约 ${fmt(p.nextCost)}`, `~${fmt(p.nextCost)} next`),
+      p.nextCost && p.strategy === 'batch' && tr(`下一批约 ${fmt(p.nextCost)}`, `~${fmt(p.nextCost)} next`),
     ].filter(Boolean).join(' · ') : '';
-    $('full-note').textContent = this.error || (p?.estimate === 0 ?
-      tr('本次可直接打开，不再请求模型。', 'No model calls are needed.') :
-      tr('每批发送前检查预算。实际计费可能不同，已发出的请求仍可能收费。', 'Checked before each batch. Actual usage can vary. In-flight requests may still be billed.'));
+    const note = p?.estimate === 0 ?
+      tr('打开本页无需请求模型。', 'No model call is needed to open this page.') :
+      direct ? tr('预算仅限首屏概览。', 'The budget covers the overview only.') :
+      tr('每批发送前检查预算。实际计费可能不同，已发出的请求仍可能收费。', 'Checked before each batch. Actual usage can vary. In-flight requests may still be billed.');
+    $('full-note').textContent = this.error || note + (direct ?
+      tr('手动展开主题时可能另计用量。', ' Expanding a topic may cost extra.') : '');
     budget.disabled = !!this.request;
     budget.closest('label').hidden = !this.planned || !p?.estimate;
     button.hidden = !!this.request;
-    button.textContent = !this.planned ? tr('继续本地估算', 'Continue estimate') : stage === 'ready' ? (p.estimate ? tr('开始逐块总结', 'Summarize every block') :
-      tr('查看主题', 'View topics')) : stage === 'error' ? tr('重试', 'Retry') :
+    const start = direct ? tr('生成概览', 'Generate overview') : tr('开始逐块总结', 'Summarize every block');
+    button.textContent = !this.planned ? tr('继续本地估算', 'Continue estimate') : stage === 'ready' ?
+      (p.estimate ? start : tr('查看主题', 'View topics')) : stage === 'error' ? tr('重试', 'Retry') :
       tr('继续', 'Resume');
   }
 }

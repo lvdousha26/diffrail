@@ -52,7 +52,9 @@ func TestInvalidGroupsKeepUsage(t *testing.T) {
 		"empty group":     strings.Replace(one, "[1]", "[]", 1),
 		"duplicate":       strings.Replace(one, "[1]", "[1,1]", 1),
 		"out of range":    strings.Replace(one, "[1]", "[2]", 1),
-		"string id":       strings.Replace(one, "[1]", `["1"]`, 1),
+		"ambiguous id":    strings.Replace(one, "[1]", `["1,2"]`, 1),
+		"duplicate key":   strings.Replace(one, `"ids"`, `"ids":[2],"ids"`, 1),
+		"wrong case":      strings.Replace(one, `"ids"`, `"IDs"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			checkFailure(t, envelope(bad, "stop"), errGroups)

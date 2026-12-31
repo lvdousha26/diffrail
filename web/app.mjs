@@ -4,18 +4,14 @@ import { setupSources, showSource } from './sources.mjs';
 import { Rail } from './rail.mjs';
 import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
-import { Summary } from './summary.mjs';
 import { overlay, selectTopicFile, tr } from './summary-view.mjs';
-import { HoverLinks } from './hover.mjs';
 import { updateCommits } from './commits.mjs';
 
 setupUI();
-const viewer = new Viewer(() => summary.source(), () => {
-  summary.open(true);
-  summary.choose(true);
-});
+const viewer = new Viewer(() => openPanel('source'), () => openPanel('file'));
 const rail = new Rail(file => {
-  summary.leaveSource();
+  cancelOpening();
+  summary?.leaveSource();
   select(file);
 });
 let returnToSummary = false;
@@ -30,10 +26,56 @@ const editor = new Editor(async reopen => {
 let mode = sourceID ? 'all' : readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
 const pathKey = () => 'path-' + (sourceID || mode);
 setupSources(() => !editor.active && !editor.busy);
-const summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths), () => refresh(true));
-const links = new HoverLinks($('patch'), $('ai-content'), preview, summary.related);
-links.bindScroll($('ai-scroll'));
-summary.openReference = (node, ref) => {
+// The first panel action loads the controller and hover handlers. After
+// mounting, Summary owns the toggle and settings buttons as usual.
+let summary, links, opening, retries = 0;
+$('ai-toggle').onclick = () => opening ? cancelOpening() : openPanel('toggle');
+$('ai-settings').onclick = () => {
+  $('options').hidePopover();
+  openPanel('settings');
+};
+
+function cancelOpening() {
+  opening = null;
+  $('ai-toggle').removeAttribute('aria-busy');
+}
+
+async function openPanel(action) {
+  if (!summary) {
+    const ticket = opening = { file: active };
+    $('ai-toggle').setAttribute('aria-busy', 'true');
+    // Some embedded browsers cache a failed import until its URL changes.
+    const suffix = retries ? '?retry=' + retries : '';
+    const modules = await Promise.all([import('./summary.mjs' + suffix), import('./hover.mjs' + suffix)])
+      .catch(() => { retries++; });
+    if (ticket !== opening) return;
+    cancelOpening();
+    if (!modules) return toast(retries === 1 ?
+      tr('侧栏加载失败，请重试。', 'Could not load the panel. Try again.') :
+      tr('侧栏仍无法加载，请刷新页面。', 'Could not load the panel. Reload this page.'));
+    if (editor.busy || editor.active || $('source-dialog').open) return;
+    if ((action === 'file' || action === 'source') && active !== ticket.file) return;
+    const [{ Summary }, { HoverLinks }] = modules;
+    summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths), () => refresh(true));
+    links = new HoverLinks($('patch'), $('ai-content'), preview, summary.related);
+    links.bindScroll($('ai-scroll'));
+    summary.openReference = openReference;
+    summary.onRendered = syncTopics;
+    syncFile();
+  }
+  if (action === 'source') return summary.source();
+  summary.open(action !== 'toggle');
+  if (action === 'file') summary.choose(true);
+}
+
+function syncFile() {
+  if (!summary) return;
+  links.select(active?.path);
+  selectTopicFile(active?.path);
+  summary.update();
+}
+
+function openReference(node, ref) {
   if (overlay.matches) {
     const busy = summary.full?.request || summary.tree?.job || summary.questions.request;
     if (busy && !confirm(tr('打开原文将中断当前请求，已发送的内容仍可能计费。继续吗？',
@@ -43,12 +85,13 @@ summary.openReference = (node, ref) => {
   const { path, file, page, old, new: added } = ref;
   links.enter({ node, path, file, page, line: ref,
     matches: (kind, n) => !!n && n === (kind === 'del' ? old : added) }, true);
-};
-summary.onRendered = () => {
+}
+
+function syncTopics() {
   const groups = !$('summary').hidden && summary.page === 'tree' ? summary.tree?.current.groups : null;
   if (groups !== links.groups) viewer.clearExcerpt();
   links.render(groups);
-};
+}
 
 async function locate(path, line, signal) {
   const target = snapshot?.files.find(file => file.path === path);
@@ -114,7 +157,7 @@ async function refresh(force, retryPatch = true) {
     const index = snapshot?.files.findIndex(f => f.path === previous?.path) ?? 0;
     snapshot = next;
     showSource(next);
-    summary.update();
+    summary?.update();
     patches.clear();
     $('repo').textContent = next.kind === 'document' ? t('Document') : next.name;
     $('branch').textContent = next.branch === '(detached)' ? next.head.slice(0, 7) : next.branch;
@@ -159,9 +202,7 @@ async function select(file, restore = false, retry = true) {
   $('viewer').classList.remove('changing');
   $('review').disabled = false;
   active = file;
-  links.select(file?.path);
-  selectTopicFile(file?.path);
-  summary.update();
+  syncFile();
   remember(pathKey(), file?.path ?? '');
   rail.highlight(file?.path, !restore);
   $('tools').hidden = $('copy').hidden = !file;
@@ -230,7 +271,8 @@ function restoreSummary() {
 async function edit() {
   if (!active || $('edit').disabled || loadingPatch || editor.active || editor.busy) return;
   returnToSummary ||= !$('summary').hidden;
-  summary.close(true);
+  cancelOpening();
+  summary?.close(true);
   await editor.open(active, mode, viewer.editLine());
   // Failed reads can leave us in the viewer without an editor close event.
   restoreSummary();
@@ -248,7 +290,8 @@ $('mode').onchange = () => {
   snapshot = null;
   updateCommits(null);
   active = null;
-  summary.update();
+  cancelOpening();
+  summary?.update();
   $('tools').hidden = $('copy').hidden = true;
   $('parent').textContent = $('name').textContent = '';
   rail.update({files: []}, 'switching');
@@ -304,6 +347,7 @@ document.addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (key === 'escape') {
     if (!$('shade').hidden) $('close-rail').click();
+    else if (opening) cancelOpening();
     else if (!$('summary').hidden) summary.close();
     return;
   }

@@ -77,13 +77,21 @@ func TestTreeByteBoundary(t *testing.T) {
 func TestIncompleteTreeRequiresExplicitRetry(t *testing.T) {
 	var calls atomic.Int32
 	client := fullClient(t, func(w http.ResponseWriter, r *http.Request, items []provider.Item, system string) bool {
-		if !strings.HasPrefix(system, "TREE.") {
-			t.Error("changed strategy on retry")
-		}
 		if calls.Add(1) != 1 {
+			if !strings.HasPrefix(system, "MERGE.") || len(items) != 5 {
+				t.Error("expected only a merge for the missing topics")
+			}
+			for _, item := range items {
+				if item.Label != "Edit" || item.Evidence != "Behavior" {
+					t.Error("retry included evidence other than validated summaries")
+				}
+			}
 			return false
 		}
-		// Report the charge but never count incomplete trees as coverage.
+		if !strings.HasPrefix(system, "TREE.") {
+			t.Error("expected one tree request")
+		}
+		// Valid leaves and billable usage survive a missing topics field.
 		var leaves []string
 		for _, item := range items {
 			leaves = append(leaves, fmt.Sprintf(`{"ids":[%d],"title":"Edit","impact":"Behavior"}`, item.ID))
@@ -95,15 +103,87 @@ func TestIncompleteTreeRequiresExplicitRetry(t *testing.T) {
 	j := New(client, "en", 0, &Memo{})
 	planKeys(t, j, keysForReview(5), 0)
 	p, err := j.Step(t.Context(), 0, 0)
-	if err != nil || p.Phase != "error" || p.Spent != 67 || p.Failed != 5 || p.Covered != 0 || len(j.memo.entries) != 0 || calls.Load() != 1 {
-		t.Fatalf("invalid tree incorrectly accepted or retried: %+v %v", p, err)
+	if err != nil || p.Phase != "error" || p.Spent != 67 || p.Failed != 0 || p.Covered != 5 || len(j.memo.entries) != 5 || calls.Load() != 1 ||
+		j.Roots() != nil || len(j.queue) != 0 || j.memo.HasHistory("") || p.NextCost == 0 {
+		t.Fatalf("lost valid leaves or accepted an incomplete tree: %+v %v", p, err)
 	}
 	if replay, err := j.Step(t.Context(), 0, 0); err != nil || p != replay || calls.Load() != 1 {
 		t.Fatalf("replay retried the request: %+v %v", replay, err)
 	}
-	p, err = j.Step(t.Context(), p.Cursor, 0)
+	if pause, err := j.Step(t.Context(), p.Cursor, p.Spent+p.NextCost-1); err != nil || pause.Phase != "budget" || calls.Load() != 1 {
+		t.Fatalf("unfunded retry: %+v %v", pause, err)
+	}
+	p, err = j.Step(t.Context(), p.Cursor, p.Spent+p.NextCost)
 	if err != nil || p.Phase != "done" || p.Spent != 76 || p.Covered != 5 || p.Failed != 0 || calls.Load() != 2 {
 		t.Fatalf("explicit retry failed: %+v %v", p, err)
+	}
+}
+
+func TestRepairTreeLeavesByOriginalID(t *testing.T) {
+	var calls atomic.Int32
+	client := fullClient(t, func(w http.ResponseWriter, r *http.Request, items []provider.Item, system string) bool {
+		var groups string
+		switch calls.Add(1) {
+		case 1:
+			if !strings.HasPrefix(system, "TREE.") || len(items) != 6 || items[0].Label != "0 [calls #6]" {
+				t.Error("initial tree lost a relationship")
+			}
+			// Leaf 4 is ambiguous. Leave 1 missing, so a stale relation
+			// attached to it would refer to a nonexistent retry ID.
+			groups = `{"ids":[6],"title":"Six","impact":"Callee"},{"ids":[4,1],"title":"Pair","impact":"Invalid"},{"ids":[3],"title":"Three","impact":"Third"},{"ids":[5],"title":"Five","impact":"Fifth"},{"ids":[2],"title":"Two","impact":"Second"}`
+		case 2:
+			if !strings.HasPrefix(system, "BLOCKS.") || len(items) != 2 || items[0].ID != 1 || items[1].ID != 2 ||
+				items[0].Label != "0" || items[1].Label != "3" || !strings.Contains(items[0].Evidence, "CaptureInvoice") {
+				t.Errorf("bad retry mapping: %+v", items)
+			}
+			groups = `{"ids":[2],"title":"Four","impact":"Fourth"}`
+		case 3:
+			if !strings.HasPrefix(system, "BLOCKS.") || len(items) != 1 || items[0].ID != 1 || items[0].Label != "0" {
+				t.Errorf("repeated an accepted leaf: %+v", items)
+			}
+			return false
+		case 4:
+			if !strings.HasPrefix(system, "MERGE.") || len(items) != 6 || !strings.HasSuffix(items[0].Label, " [calls #6]") {
+				t.Errorf("missing original relations at merge: %+v", items)
+			}
+			return false
+		default:
+			t.Error("extra request")
+			return false
+		}
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}],"usage":{"total_tokens":33}}`, `{"groups":[`+groups+`]}`)
+		return true
+	})
+	j := New(client, "en", 0, &Memo{})
+	fresh := planRelated(t, j, 6, "")
+	for i, failed := range []int{2, 1} {
+		cost := j.NextCost
+		p, err := j.Step(t.Context(), j.Cursor, j.Spent+cost)
+		if err != nil || p.Phase != "error" || p.Covered != 6-failed || p.Failed != failed || p.Spent != 33*(i+1) ||
+			p.NextCost <= 0 || p.NextCost >= cost || p.Calls != i+1 || p.Strategy != "batch" || len(j.queue) != 1 {
+			t.Fatalf("incorrect partial progress: %+v %v", p, err)
+		}
+		if resumed, err := j.Plan(t.Context(), nil, "all", nil); err != nil || resumed.Cursor != p.Cursor || resumed.Covered != p.Covered {
+			t.Fatalf("lost partial results after pausing: %+v %v", resumed, err)
+		}
+		if replay, err := j.Step(t.Context(), p.Cursor-1, 0); err != nil || replay != p || int(calls.Load()) != i+1 {
+			t.Fatal("replaying an old cursor retried valid work")
+		}
+		if pause, err := j.Step(t.Context(), p.Cursor, p.Spent+p.NextCost-1); err != nil || pause.Phase != "budget" || pause.Spent != p.Spent || int(calls.Load()) != i+1 {
+			t.Fatalf("unfunded retry: %+v %v", pause, err)
+		}
+	}
+	if p, err := j.Step(t.Context(), j.Cursor, j.Spent+j.NextCost); err != nil || p.Phase != "merge" || p.Covered != 6 || p.Failed != 0 {
+		t.Fatalf("failed to complete partial leaves: %+v %v", p, err)
+	}
+	if p, err := j.Step(t.Context(), j.Cursor, 0); err != nil || p.Phase != "done" || p.Spent != 84 || p.Usage.Total != 84 || calls.Load() != 4 {
+		t.Fatalf("failed to merge after repair: %+v %v", p, err)
+	}
+	verifyTree(t, j.Roots(), fresh)
+	for i, want := range []string{"Change 0 1", "Two", "Three", "Four", "Five", "Six"} {
+		if fresh[i].Title != want {
+			t.Errorf("incorrect source at %d: %q instead of %q", i, fresh[i].Title, want)
+		}
 	}
 }
 

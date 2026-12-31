@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lvdousha26/diffrail/internal/affinity"
 	"github.com/lvdousha26/diffrail/internal/provider"
 	"github.com/lvdousha26/diffrail/internal/review"
 )
 
 // Leave room for two 4096-byte fragments with their diff markers.
 const fullBlockBytes = (8 << 10) + 4
+const hunkGap = "\n@@"
 
 // Block retains the exact local range independently of the redacted model
 // input. The batch owner assigns Item.ID when assembling a request.
@@ -24,9 +26,12 @@ type Block struct {
 	Detail Detail
 	Item   provider.Item
 	Key    string
+	// Original, bounded hunks completed while emitting this block. Only
+	// populated when the risk scanner and the model use different cuts.
+	riskHunks []Block
 }
 
-// WalkBlocks visits every eligible hunk or document section in source order.
+// WalkBlocks visits every eligible code block or document section in source order.
 // It splits only at record boundaries, even for a long UTF-8 line. Callers
 // must discard the entire file on error, including an invalid final record.
 func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File, visit func(Block) error) error {
@@ -50,33 +55,54 @@ func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File,
 		metadata += " mode " + old + " → " + next
 	}
 
-	var b fullBlock
-	var header string
-	flush := func(more bool) error {
+	var b, risk fullBlock
+	var cuts codeCuts
+	if !f.Reading {
+		cuts.ext = affinity.CodeExt(f.Path)
+	}
+	checkHunks := cuts.ext != "" && riskPath(f.Path)
+	hunks := []Block{}
+	finishHunk := func() {
+		if len(risk.scope.spans) > 0 {
+			risk.detail.Path = f.Path
+			hunks = append(hunks, Block{Scope: risk.scope, Detail: risk.detail, Item: provider.Item{
+				Evidence: strings.ReplaceAll(risk.code.String(), "\x00", ""),
+			}})
+			risk = fullBlock{}
+		}
+	}
+	flush := func(header string, more bool) error {
 		block := b.finish(f, metadata, header, more)
+		if checkHunks {
+			// An empty, non-nil slice defers the check until the rest of
+			// this hunk arrives, including replacements on its other side.
+			block.riskHunks = hunks
+			hunks = []Block{}
+		}
 		b = fullBlock{}
 		return visit(block)
 	}
 
 	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) error {
-		text := Redact(line.Text)
+		line.Text = Redact(line.Text)
+		if line.Hunk {
+			line.Header = truncate(Redact(line.Header), maxLabel)
+		}
+		if checkHunks {
+			if line.Hunk || risk.full(len(line.Text)) {
+				finishHunk()
+			}
+			risk.add(scope.Files, index, line)
+		}
 		// A document can start with a blank line. Its scope is already
 		// nonempty even though the evidence buffer still has length zero.
-		if len(b.scope.spans) > 0 && (line.Hunk || b.code.Len()+len(text)+3 > fullBlockBytes) {
-			if err := flush(line.Continued); err != nil {
+		header := cuts.header
+		if cuts.advance(&b, line) && len(b.scope.spans) > 0 {
+			if err := flush(header, line.Continued); err != nil {
 				return err
 			}
 		}
-		if line.Hunk {
-			header = truncate(Redact(line.Header), maxLabel)
-		}
-		if len(b.scope.spans) == 0 {
-			b.scope = Scope{Files: scope.Files, spans: []span{{start: index}}}
-			b.detail.Reading = f.Reading
-			b.continued = line.Continued
-		}
-		b.scope.spans[0].record(index, line)
-		b.write(line, text)
+		b.add(scope.Files, index, line)
 		return nil
 	})
 	if err != nil {
@@ -92,7 +118,8 @@ func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File,
 			metadata += " (no line changes)"
 		}
 	}
-	if err := flush(false); err != nil {
+	finishHunk()
+	if err := flush(cuts.header, false); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -107,8 +134,25 @@ type fullBlock struct {
 	noLF      string
 }
 
-func (b *fullBlock) write(line review.Change, text string) {
-	first := b.detail.Old == 0 && b.detail.New == 0
+func (b *fullBlock) full(extra int) bool {
+	// Allow for the newline, the diff marker and the CRLF placeholder.
+	return b.code.Len()+extra+3 > fullBlockBytes
+}
+
+func (b *fullBlock) add(files []review.File, index int, line review.Change) {
+	first := len(b.scope.spans) == 0
+	if first {
+		b.scope.Files = files
+		b.detail.Reading = files[0].Reading
+		b.continued = line.Continued
+	} else if line.Hunk {
+		// Keep a gap visible in the prompt and in the content fingerprint.
+		b.code.WriteString(hunkGap)
+	}
+	if first || line.Hunk {
+		b.scope.spans = append(b.scope.spans, span{start: index})
+	}
+	b.scope.spans[len(b.scope.spans)-1].record(index, line)
 	sign, _ := b.detail.countLine(line)
 	b.detail.Old = cmp.Or(b.detail.Old, line.Old)
 	b.detail.New = cmp.Or(b.detail.New, line.New)
@@ -118,7 +162,7 @@ func (b *fullBlock) write(line review.Change, text string) {
 	if !b.detail.Reading && (!line.Continued || first) {
 		b.code.WriteByte(sign)
 	}
-	b.code.WriteString(text)
+	b.code.WriteString(line.Text)
 	if line.CRLF {
 		// WalkChanges rejects NUL input. Use this placeholder so removing
 		// repeated CRLF markers cannot erase a literal CR in source code.

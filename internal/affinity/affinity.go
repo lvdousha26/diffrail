@@ -169,18 +169,15 @@ func Order(items []Signals) []int {
 // Only one-based positions and a fixed vocabulary leave this package.
 func Hints(items []Signals) []string {
 	out := make([]string, len(items))
-	if len(items) > 12 {
-		return out
-	}
 	verbs := [...]string{feature: "feature", route: "route", tests: "tests", imports: "imports", calls: "calls"}
+	seen := make([]int, len(items))
 	for i, peers := range links(items) {
-		var seen [12]bool
 		var hints []string
 		for _, e := range peers {
-			if seen[e.peer] {
+			if seen[e.peer] == i+1 {
 				continue
 			}
-			seen[e.peer] = true
+			seen[e.peer] = i + 1
 			if e.out {
 				hints = append(hints, verbs[e.kind]+" #"+strconv.Itoa(e.peer+1))
 				if len(hints) == 2 {

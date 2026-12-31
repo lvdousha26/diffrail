@@ -48,7 +48,7 @@ func TestRelatedTreeKeepsIDsAndBudget(t *testing.T) {
 	j := New(client, "en", 0, &Memo{})
 	fresh := planRelated(t, j, 6, "")
 	items, err := j.queue[0].unpack()
-	if err != nil || items[0].Label != "0 [calls #6]" {
+	if err != nil || items[0].Label != "0" || treeInput(items, j.queue[0].nodes)[0].Label != "0 [calls #6]" {
 		t.Fatalf("missing or invalid relation: %+v %v", items, err)
 	}
 	for i, item := range items {
@@ -56,7 +56,6 @@ func TestRelatedTreeKeepsIDsAndBudget(t *testing.T) {
 			t.Fatal("TREE relation moved the source of a leaf")
 		}
 	}
-	items[0].Label = "0"
 	base, err := client.EstimateTree("en", items)
 	if err != nil || j.Estimate <= base || j.Estimate > base+128 {
 		t.Fatalf("unexpected cost of one relation: base %d, total %d, error %v", base, j.Estimate, err)

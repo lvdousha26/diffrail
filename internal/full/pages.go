@@ -12,20 +12,12 @@ func Page(nodes []*Node, page int) ([]*Node, int, error) {
 	}
 	out := make([]*Node, 0, leavesPerPage)
 	total := 0
-	var walk func([]*Node)
-	walk = func(nodes []*Node) {
-		for _, n := range nodes {
-			if len(n.Children) != 0 {
-				walk(n.Children)
-				continue
-			}
-			if total/leavesPerPage == page {
-				out = append(out, n)
-			}
-			total++
+	visitLeaves(nodes, func(n *Node) {
+		if total/leavesPerPage == page {
+			out = append(out, n)
 		}
-	}
-	walk(nodes)
+		total++
+	})
 	if len(out) == 0 {
 		return nil, 0, outline.ErrPage
 	}

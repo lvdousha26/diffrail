@@ -1,10 +1,11 @@
-// Diffrail reviews a live Git worktree or a read-only snapshot in the local browser.
+// Diffrail reviews a live Git worktree or a read-only snapshot on this computer.
 package main
 
 import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,29 +17,43 @@ import (
 	"os/signal"
 	"runtime"
 	"time"
+
+	"github.com/lvdousha26/diffrail/internal/desktop"
 )
 
-const version = "0.6.1"
+const version = "0.7.0"
+
+//go:embed THIRD_PARTY_NOTICES.txt
+var licenses string
 
 func main() {
+	desktop.AttachTerminal(false)
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "diffrail:", err)
+		if _, writeErr := fmt.Fprintln(os.Stderr, "diffrail:", err); writeErr != nil {
+			desktop.ShowError(err)
+		}
 		os.Exit(1)
 	}
 }
 
 func run() (result error) {
 	noOpen := flag.Bool("no-open", false, "print the local URL without opening a browser")
+	browser := flag.Bool("browser", false, "use the system browser instead of a desktop window")
 	readOnly := flag.Bool("read-only", false, "disable editing for this session")
 	project := flag.Bool("project", false, "read a directory as a project, ignoring Git history")
 	managed := flag.Bool("managed", false, "let a local host own the viewer through standard input")
 	port := flag.Int("port", 0, "loopback port (default: pick an available port)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	showLicenses := flag.Bool("licenses", false, "print third-party licenses and exit")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: diffrail [options] [directory | document | patch | GitHub-PR-URL]\n       diffrail [options] before after")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *showLicenses {
+		_, err := fmt.Print(licenses)
+		return err
+	}
 	if *showVersion {
 		fmt.Println("Diffrail", version)
 		return nil
@@ -50,7 +65,7 @@ func run() (result error) {
 			}
 		}()
 	}
-	if flag.NArg() > 2 || *project && flag.NArg() > 1 || *managed && *noOpen || *port < 0 || *port > 65535 {
+	if flag.NArg() > 2 || *project && flag.NArg() > 1 || *noOpen && (*managed || *browser) || *port < 0 || *port > 65535 {
 		flag.Usage()
 		return errors.New("invalid input or options")
 	}
@@ -85,10 +100,19 @@ func run() (result error) {
 			return err
 		}
 	} else {
-		fmt.Printf("Diffrail %s  ·  %s\n%s\nKeep this window open. Press Ctrl+C to stop.\n", version, repo.Dir, url)
-		if !*noOpen {
-			if err := openBrowser(url); err != nil {
-				fmt.Fprintln(os.Stderr, "Open the link above in your browser.", err)
+		if desktop.Supported && !*browser && !*noOpen {
+			// Successful desktop sessions never print the private access URL.
+			if err := desktop.Run(ctx, url, repo.Dir); err == nil || ctx.Err() != nil {
+				stop()
+			} else {
+				desktop.AttachTerminal(true)
+				fmt.Fprintln(os.Stderr, "WebView2 unavailable. Opening your browser.", err)
+			}
+		}
+		if ctx.Err() == nil {
+			desktop.AttachTerminal(true)
+			if err := launchBrowser(url, repo.Dir, *noOpen); err != nil {
+				return err
 			}
 		}
 	}
@@ -100,6 +124,18 @@ func run() (result error) {
 		defer cancel()
 		return server.Shutdown(shutdown)
 	}
+}
+
+func launchBrowser(url, dir string, noOpen bool) error {
+	if _, err := fmt.Printf("Diffrail %s  ·  %s\n%s\nKeep this window open. Press Ctrl+C to stop.\n", version, dir, url); err != nil {
+		return errors.New("cannot print the local address")
+	}
+	if !noOpen {
+		if err := openBrowser(url); err != nil {
+			fmt.Fprintln(os.Stderr, "Open the link above in your browser.", err)
+		}
+	}
+	return nil
 }
 
 // A managed instance belongs to its parent's stdin pipe. Never send the

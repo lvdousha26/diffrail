@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	// MaxItems bounds both the local selection and the provider's ID space.
+	// Only an explicit whole-input overview uses a larger ID space.
 	MaxItems         = 12
+	MaxSmartItems    = 256
 	maxItemBytes     = 32 << 10
 	maxInputBytes    = 256 << 10
 	maxResponseBytes = 128 << 10
+	longReplyLimit   = 2560
 )
 
 type Item struct {
@@ -49,6 +51,9 @@ type Result struct {
 	Groups []Group `json:"groups"`
 	Topics []Group `json:"topics,omitempty"`
 	Usage  *Usage  `json:"usage"`
+	// Unique leaves (BLOCKS/TREE) or disjoint topic hints (SMART).
+	// IDs still refer to the original submitted batch.
+	Partial []Group `json:"-"`
 }
 
 type Client struct {
@@ -56,6 +61,7 @@ type Client struct {
 	model, key string
 	local      bool
 	source     string
+	window     int
 	http       *http.Client
 }
 
@@ -182,10 +188,14 @@ type messages struct {
 }
 
 func validItems(lang string, items []Item) bool {
-	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > MaxItems {
+	return validSelection(lang, items, MaxItems)
+}
+
+func validSelection(lang string, items []Item, limit int) bool {
+	if (lang != "zh" && lang != "en") || len(items) == 0 || len(items) > limit {
 		return false
 	}
-	var seen [MaxItems + 1]bool
+	var seen [MaxSmartItems + 1]bool
 	for _, item := range items {
 		if item.ID < 1 || item.ID > len(items) || seen[item.ID] ||
 			len(item.Label)+len(item.Evidence) > maxItemBytes || strings.TrimSpace(item.Label) == "" ||
@@ -198,10 +208,14 @@ func validItems(lang string, items []Item) bool {
 }
 
 func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
-	if !validItems(lang, items) || (op == merge || op == tree) && len(items) <= 4 {
+	if !validSelection(lang, items, op.maxItems()) || (op == merge || op == tree) && len(items) <= 4 {
 		return messages{}, errInput
 	}
-	return makeMessages(op.instructions(c.source, lang, items), map[string][]Item{"items": items}, maxInputBytes)
+	prompt, err := makeMessages(op.instructions(c.source, lang, items), map[string][]Item{"items": items}, maxInputBytes)
+	if err == nil && c.window > 0 && prompt.inputTokens()+c.replyLimit(op) > c.window {
+		return messages{}, ErrWindow
+	}
+	return prompt, err
 }
 
 func makeMessages(system string, input any, limit int) (messages, error) {
@@ -250,7 +264,7 @@ func (c *Client) estimate(op operation, lang string, items []Item) (int, error) 
 	if lang == "zh" {
 		perGroup = 90
 	}
-	return 20 + textTokens(prompt.system) + textTokens(prompt.user) + groups*perGroup, nil
+	return prompt.inputTokens() + groups*perGroup, nil
 }
 
 func textTokens(text string) int {
@@ -273,14 +287,18 @@ func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	limit := 1536
-	if op == tree {
-		// One response can hold up to 12 leaves and four topics.
-		limit = 2560
-	} else if strings.EqualFold(c.endpoint.Hostname(), "api.openai.com") {
-		limit = 2048
+	return c.chatBody(prompt, c.replyLimit(op))
+}
+
+func (c *Client) replyLimit(op operation) int {
+	if op == tree || op == smart {
+		// Reserve room for both levels of a tree or all the overview IDs.
+		return longReplyLimit
 	}
-	return c.chatBody(prompt, limit)
+	if strings.EqualFold(c.endpoint.Hostname(), "api.openai.com") {
+		return 2048
+	}
+	return 1536
 }
 
 func (c *Client) chatBody(prompt messages, limit int) ([]byte, error) {
@@ -332,7 +350,7 @@ func (c *Client) send(ctx context.Context, op operation, lang string, items []It
 	}
 	body, err := c.requestBody(op, lang, items)
 	if err != nil {
-		return Result{}, errInput
+		return Result{}, err
 	}
 	data, err := c.post(ctx, body)
 	if err != nil {
@@ -341,7 +359,7 @@ func (c *Client) send(ctx context.Context, op operation, lang string, items []It
 	result, err := op.decodeResponse(data, len(items))
 	// A provider may echo its Authorization header. Reject the entire result
 	// before any text can reach a cache, while retaining billable usage.
-	if err == nil && c.key != "" && (c.echoedKey(result.Groups) || c.echoedKey(result.Topics)) {
+	if c.key != "" && (c.echoedKey(result.Groups) || c.echoedKey(result.Topics) || c.echoedKey(result.Partial)) {
 		return Result{Usage: result.Usage}, errResponse
 	}
 	return result, err

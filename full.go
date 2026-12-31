@@ -90,11 +90,19 @@ func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s 
 	}
 	var p full.Progress
 	var err error
-	if q.Cursor == nil {
+	if s.direct != nil {
+		p, err = s.directStep(ctx, q)
+	} else if q.Cursor == nil {
 		if s.job == nil {
 			s.initReview()
 		}
 		p, err = s.job.Plan(ctx, a.repo, s.mode, scope.Files)
+		if err == nil && p.Phase == "ready" {
+			s.risks.complete(s.job.Risks(), p.Scanned, p.Skipped)
+			if s.contextTokens != 0 && p.Cursor == 0 && p.Total > 0 {
+				p, err = s.planDirect(p)
+			}
+		}
 	} else if s.job != nil {
 		p, err = s.job.Step(ctx, *q.Cursor, q.Budget)
 	} else {
@@ -109,18 +117,19 @@ func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s 
 		return
 	}
 	var groups []topic
-	if p.Phase == "ready" {
-		s.risks.complete(s.job.Risks(), p.Scanned, p.Skipped)
-	}
 	if p.Phase == "done" {
 		s.mu.Lock()
 		fresh := root.groups == nil
 		if root.groups == nil {
-			root.groups = s.topics(s.job.Roots(), 1)
+			if s.direct != nil {
+				root.groups = s.directTopics(s.direct.evidence, s.direct.groups, 1)
+			} else {
+				root.groups = s.topics(s.job.Roots(), 1)
+			}
 		}
 		groups = root.groups
 		s.mu.Unlock()
-		if fresh && s.disk != nil && p.Calls > 0 {
+		if fresh && s.direct == nil && s.disk != nil && p.Calls > 0 {
 			data, err := s.memo.Snapshot(s.path)
 			if err != nil {
 				s.disk.warning.Store(true)
@@ -145,6 +154,7 @@ func (s *summarySession) initReview() {
 		}
 	}
 	s.job = full.New(s.client, s.lang, s.skipped, s.memo, s.path)
+	s.job.ContextTokens = s.contextTokens
 }
 
 func (s *summarySession) cacheWarning() bool {

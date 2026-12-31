@@ -35,16 +35,17 @@ var ErrNotReady = errors.New("full review is not ready")
 type Job struct {
 	Progress
 	scan
-	client   *provider.Client
-	memo     *Memo
-	lang     string
-	path     string
-	prior    history
-	writer   *flate.Writer
-	ready    bool
-	next     []*Node
-	merge    []provider.Item
-	mergeKey string
+	ContextTokens int
+	client        *provider.Client
+	memo          *Memo
+	lang          string
+	path          string
+	prior         history
+	writer        *flate.Writer
+	ready         bool
+	next          []*Node
+	merge         []provider.Item
+	mergeKey      string
 }
 
 func New(client *provider.Client, lang string, skipped int, memo *Memo, path ...string) *Job {
@@ -73,6 +74,17 @@ func (j *Job) Roots() []*Node {
 // recomputing an unchanged snapshot should give an estimate of zero.
 func (j *Job) prepare() error {
 	if len(j.queue) > 0 {
+		// A narrowed packet must reserve only its remaining evidence.
+		for i := range min(maxParallel, len(j.queue)) {
+			p := &j.queue[i]
+			if p.cost == 0 {
+				cost, err := j.client.Estimate(j.lang, p.retry, false)
+				if err != nil {
+					return err
+				}
+				p.cost = cost
+			}
+		}
 		j.Phase, j.NextCost = "blocks", j.queue[0].cost
 		return nil
 	}
@@ -90,12 +102,13 @@ func (j *Job) prepare() error {
 		j.Phase, j.NextCost = "merge", cost
 		return nil
 	}
-	j.Phase, j.NextCost = "done", 0
+	j.Phase, j.NextCost, j.Error = "done", 0, ""
 	j.remember()
 	return nil
 }
 
-func (j *Job) account(u *provider.Usage, cost int) {
+// Account records one attempted call, including malformed or failed replies.
+func (j *Progress) Account(u *provider.Usage, cost int) {
 	j.Calls++
 	j.Cursor++
 	if u == nil {
@@ -127,6 +140,9 @@ func (j *Job) summarize(ctx context.Context, budget int) error {
 	var calls []call
 	remaining := budget - j.Spent
 	for _, p := range j.queue[:min(maxParallel, len(j.queue))] {
+		if p.cost <= 0 {
+			return ErrNotReady
+		}
 		if budget > 0 && p.cost > remaining {
 			break
 		}
@@ -140,15 +156,15 @@ func (j *Job) summarize(ctx context.Context, budget int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	send := j.client.SummarizeBlocks
-	if j.treeRequest() {
-		send = j.client.SummarizeTree
-	}
 	var wg sync.WaitGroup
 	for i := range calls {
 		wg.Go(func() {
 			c := &calls[i]
-			c.result, c.err = send(ctx, j.lang, c.items)
+			if j.treeRequest() {
+				c.result, c.err = j.client.SummarizeTree(ctx, j.lang, treeInput(c.items, j.queue[i].nodes))
+			} else {
+				c.result, c.err = j.client.SummarizeBlocks(ctx, j.lang, c.items)
+			}
 		})
 	}
 	wg.Wait()
@@ -158,29 +174,39 @@ func (j *Job) summarize(ctx context.Context, budget int) error {
 	var retry []packet
 	for i, c := range calls {
 		p := j.queue[i]
-		j.account(c.result.Usage, p.cost)
+		j.Account(c.result.Usage, p.cost)
+		groups := c.result.Groups
 		if c.err != nil {
-			if ctx.Err() == nil {
-				if j.Error == "" {
-					j.Error = c.err.Error()
-				}
-				if !p.failed {
-					j.Failed += len(p.nodes)
-					p.failed = true
-				}
+			groups = c.result.Partial
+			if ctx.Err() == nil && j.Error == "" {
+				j.Error = c.err.Error()
+			}
+			// A partial TREE can no longer request parents by resending
+			// source. Finish missing leaves, then merge summaries only.
+			if len(groups) > 0 {
+				j.Strategy = "batch"
+			}
+		}
+		for _, g := range groups {
+			n := p.nodes[g.IDs[0]-1]
+			n.Title, n.Impact = g.Title, g.Impact
+			j.memo.put(n.key, []provider.Group{g})
+		}
+		j.Covered += len(groups)
+		if p.failed {
+			j.Failed -= len(groups)
+		}
+		if len(groups) < len(p.nodes) {
+			if len(groups) > 0 {
+				p = p.missing(c.items)
+			}
+			if !p.failed && ctx.Err() == nil {
+				j.Failed += len(p.nodes)
+				p.failed = true
 			}
 			retry = append(retry, p)
 			continue
 		}
-		if p.failed {
-			j.Failed -= len(p.nodes)
-		}
-		for k, n := range p.nodes {
-			g := c.result.Groups[k]
-			n.Title, n.Impact = g.Title, g.Impact
-			j.memo.put(n.key, []provider.Group{g})
-		}
-		j.Covered += len(p.nodes)
 		if len(c.result.Topics) != 0 {
 			// TREE saw raw evidence. Only reuse its parents via the
 			// complete recipe, never under a summaries-only MERGE key.
@@ -199,7 +225,7 @@ func (j *Job) Step(ctx context.Context, cursor, budget int) (Progress, error) {
 	if !j.ready || j.Total == 0 || cursor > j.Cursor {
 		return Progress{}, ErrNotReady
 	}
-	if j.Phase == "done" || cursor != j.Cursor {
+	if j.Phase == "done" || cursor != j.Cursor || j.Phase == "error" && j.NextCost == 0 {
 		return j.Progress, nil
 	}
 	if budget > 0 && j.NextCost > budget-j.Spent {
@@ -215,7 +241,7 @@ func (j *Job) Step(ctx context.Context, cursor, budget int) (Progress, error) {
 		}
 	} else {
 		result, err := j.client.Merge(ctx, j.lang, j.merge)
-		j.account(result.Usage, j.NextCost)
+		j.Account(result.Usage, j.NextCost)
 		if err != nil {
 			if ctx.Err() != nil {
 				return Progress{}, ctx.Err()
@@ -228,6 +254,12 @@ func (j *Job) Step(ctx context.Context, cursor, budget int) (Progress, error) {
 		j.merge, j.mergeKey = nil, ""
 	}
 	if err := j.prepare(); err != nil {
+		// The last response was billable even when its long summaries
+		// cannot fit the next merge. Do not send or charge a phantom retry.
+		if errors.Is(err, provider.ErrWindow) {
+			j.Phase, j.Error, j.NextCost = "error", err.Error(), 0
+			return j.Progress, nil
+		}
 		return Progress{}, err
 	}
 	if j.Error != "" {

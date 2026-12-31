@@ -19,6 +19,7 @@ import (
 type quickMemo struct {
 	mu      sync.Mutex
 	results map[[32]byte][]provider.Group
+	last    *directSnapshot
 }
 
 func (s *summarySession) quickResult(ctx context.Context, items []provider.Item) (provider.Result, bool, error) {
@@ -27,30 +28,41 @@ func (s *summarySession) quickResult(ctx context.Context, items []provider.Item)
 		return provider.Result{}, false, err
 	}
 	hash := [32]byte(key.Sum(nil))
+	if cached := s.partition(hash, len(items), provider.ValidPartition); cached != nil {
+		return provider.Result{Groups: cached}, true, nil
+	}
+	result, err := s.client.Summarize(ctx, s.lang, items)
+	if err == nil {
+		s.savePartition(ctx, hash, result.Groups)
+	}
+	return result, false, err
+}
+
+func (s *summarySession) partition(hash [32]byte, size int, valid func([]provider.Group, int) bool) []provider.Group {
 	m := s.quick
 	m.mu.Lock()
 	cached := m.results[hash]
 	m.mu.Unlock()
 	if cached != nil {
-		return provider.Result{Groups: cached}, true, nil
+		return cached
 	}
 	diskKey := hex.EncodeToString(hash[:])
 	if b := s.disk.load(diskKey, 32<<10); b != nil {
-		if readJSON(bytes.NewReader(b), &cached) == nil && provider.ValidPartition(cached, len(items)) {
+		if readJSON(bytes.NewReader(b), &cached) == nil && valid(cached, size) {
 			m.put(hash, cached)
-			return provider.Result{Groups: cached}, true, nil
+			return cached
 		}
 		s.disk.warning.Store(true)
 	}
-	result, err := s.client.Summarize(ctx, s.lang, items)
-	if err == nil {
-		m.put(hash, result.Groups)
-		if s.disk != nil {
-			data, _ := json.Marshal(result.Groups)
-			s.disk.save(ctx, diskKey, data)
-		}
+	return nil
+}
+
+func (s *summarySession) savePartition(ctx context.Context, hash [32]byte, groups []provider.Group) {
+	s.quick.put(hash, groups)
+	if s.disk != nil {
+		data, _ := json.Marshal(groups)
+		s.disk.save(ctx, hex.EncodeToString(hash[:]), data)
 	}
-	return result, false, err
 }
 
 func (m *quickMemo) put(hash [32]byte, groups []provider.Group) {

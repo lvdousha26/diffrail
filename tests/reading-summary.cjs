@@ -26,6 +26,7 @@ async function reading(page) {
   await page.locator('#patch .read-line').first().waitFor();
   assert.equal(await page.locator('#patch .sign, #files .status').count(), 0);
   await page.locator('#ai-toggle').click();
+  await page.locator('#ai-setup').waitFor();
   await noHistory(page);
 }
 
@@ -129,6 +130,7 @@ test('retain insertions and deletions in a static patch without live controls', 
     await page.locator('body.static-source:not(.reading)').waitFor();
     await page.locator('#patch .add').first().waitFor();
     await page.locator('#ai-toggle').click();
+    await page.locator('#ai-selected').waitFor();
     assert.doesNotMatch(await page.locator('#ai-selected').textContent(), /\bHEAD\b/);
     const topics = await summarize(page, mock);
     await topics.first().locator('.source').click();

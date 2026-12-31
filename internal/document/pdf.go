@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lvdousha26/diffrail/internal/command"
 )
 
 // Refuse relative PATH entries, executables in the working directory (even
@@ -52,6 +54,7 @@ func pdf(ctx context.Context, data []byte) (string, error) {
 	}
 	out := pdfOutput{stop: cancel}
 	cmd := exec.CommandContext(ctx, exe, "-enc", "UTF-8", "-eol", "unix", "-", "-")
+	command.Hide(cmd)
 	cmd.Dir = filepath.Dir(exe)
 	cmd.WaitDelay = time.Second
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(data), &out

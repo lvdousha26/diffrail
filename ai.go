@@ -39,6 +39,8 @@ type summarySession struct {
 	savedID         string
 	disk            *topicCache
 	fullReview      bool
+	contextTokens   int
+	direct          *directReview
 	skipped         int
 	root            *summaryNode
 	job             *full.Job
@@ -61,6 +63,7 @@ type summaryNode struct {
 	groups        []topic
 	sources       []outline.Scope
 	children      []*full.Node
+	evidence      []full.Evidence
 }
 
 type topic struct {
@@ -123,13 +126,15 @@ func (ss *summarySessions) get(id string, forget bool) *summarySession {
 
 type summaryConfig struct {
 	modelSettings
-	Session string `json:"session"`
-	Mode    string `json:"mode"`
-	Tag     string `json:"tag"`
-	Path    string `json:"path"`
-	Lang    string `json:"lang"`
-	Full    bool   `json:"full"`
-	Persist bool   `json:"persist"`
+	Session       string `json:"session"`
+	Mode          string `json:"mode"`
+	Tag           string `json:"tag"`
+	Path          string `json:"path"`
+	Lang          string `json:"lang"`
+	Full          bool   `json:"full"`
+	Smart         bool   `json:"smart"`
+	ContextTokens int    `json:"contextTokens"`
+	Persist       bool   `json:"persist"`
 }
 
 // startSummary only authorizes a scope. No model request is made here.
@@ -139,7 +144,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := a.views[q.Mode]
-	if v == nil || (q.Lang != "zh" && q.Lang != "en") || q.Tag == "" ||
+	if v == nil || (q.Lang != "zh" && q.Lang != "en") || q.Tag == "" || !q.validContext() ||
 		(q.Session != "" && q.modelSettings != (modelSettings{})) {
 		fail(w, http.StatusBadRequest, "invalid AI settings")
 		return
@@ -177,7 +182,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(),
-		path: q.Path, revision: files[q.Path].Revision, fullReview: q.Full, skipped: skipped}
+		path: q.Path, revision: files[q.Path].Revision, fullReview: q.Full, contextTokens: q.ContextTokens, skipped: skipped}
 	if q.Session != "" {
 		previous := ss.lookup(q.Session)
 		if previous == nil {
@@ -209,6 +214,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		s.client = client
 		s.providerID = fingerprint(strings.TrimSpace(q.BaseURL), strings.TrimSpace(q.Model))
 	}
+	s.client = s.client.WithWindow(q.ContextTokens)
 	if len(ss.entries) >= 8 {
 		fail(w, http.StatusTooManyRequests, "too many AI sessions")
 		return
@@ -381,7 +387,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		s.mu.Unlock()
 		sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "cached": true})
 		return
-	case s.fullReview:
+	case s.fullReview && len(node.evidence) == 0:
 		s.mu.Unlock()
 		summaryError(w, full.ErrNotReady)
 		return
@@ -398,6 +404,10 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); node.busy = false; s.mu.Unlock() }()
 
+	if len(node.evidence) != 0 {
+		s.expandDirect(ctx, w, v, node)
+		return
+	}
 	plan, err := outline.Prepare(ctx, a.repo, s.mode, scope)
 	if err != nil {
 		summaryError(w, err)
@@ -437,7 +447,7 @@ func summaryError(w http.ResponseWriter, err error) {
 		fail(w, http.StatusConflict, review.ErrStale.Error())
 	case errors.Is(err, outline.ErrPage):
 		fail(w, http.StatusBadRequest, outline.ErrPage.Error())
-	case errors.Is(err, full.ErrNotReady), errors.Is(err, full.ErrLimit):
+	case errors.Is(err, full.ErrNotReady), errors.Is(err, full.ErrLimit), errors.Is(err, provider.ErrWindow):
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, outline.ErrEmpty), errors.Is(err, review.ErrNotText):
 		fail(w, http.StatusUnprocessableEntity, outline.ErrEmpty.Error())

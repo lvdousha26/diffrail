@@ -50,8 +50,8 @@ func (x *extractor) add(kind relation, name string, source bool) {
 // sample whose lines carry +N, -N or LN prefixes. It never opens a file.
 func Extract(file, header, evidence string) Signals {
 	file = strings.ReplaceAll(file, "\\", "/")
-	ext := strings.ToLower(path.Ext(file))
-	if !codeExt.MatchString(ext) {
+	ext := CodeExt(file)
+	if ext == "" {
 		return Signals{}
 	}
 	x := extractor{dir: path.Dir(file), ext: ext}
@@ -104,21 +104,44 @@ func Extract(file, header, evidence string) Signals {
 	return x.Signals
 }
 
+// CodeExt identifies source types handled by both grouping and segmentation.
+func CodeExt(file string) string {
+	ext := strings.ToLower(path.Ext(file))
+	if codeExt.MatchString(ext) {
+		return ext
+	}
+	return ""
+}
+
+// Definition returns the declared function name, if any. In particular, a
+// condition such as "if verifyToken() {" is a call, not a Go method.
+func Definition(ext, code string) string {
+	if !strings.Contains(code, "(") && !strings.Contains(code, "=>") {
+		return ""
+	}
+	for _, re := range []*regexp.Regexp{declaration, arrow, method} {
+		if re == method && (ext == ".go" || ext == ".py" || ext == ".rs") {
+			continue
+		}
+		if m := re.FindStringSubmatch(code); m != nil {
+			if re == method {
+				switch m[1] {
+				case "if", "for", "switch", "catch", "while", "match":
+					return ""
+				}
+			}
+			return m[1]
+		}
+	}
+	return ""
+}
+
 func (x *extractor) line(text string, end *string) {
 	code := x.strip(text, end)
-	defined := ""
-	if strings.Contains(code, "(") || strings.Contains(code, "=>") {
-		for _, re := range []*regexp.Regexp{declaration, arrow, method} {
-			if re == method && (x.ext == ".go" || x.ext == ".py" || x.ext == ".rs") {
-				continue // e.g. if verifyToken() { ... } is a call.
-			}
-			if m := re.FindStringSubmatch(code); m != nil {
-				defined = m[1]
-				if useful(defined) {
-					x.add(calls, defined, false)
-				}
-				break
-			}
+	defined := Definition(x.ext, code)
+	if defined != "" || strings.Contains(code, "(") {
+		if useful(defined) {
+			x.add(calls, defined, false)
 		}
 		for _, m := range call.FindAllStringSubmatch(code, maxSignals) {
 			if m[1] != defined && useful(m[1]) {

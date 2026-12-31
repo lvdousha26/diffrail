@@ -17,7 +17,15 @@ const (
 	blocks
 	merge
 	tree
+	smart
 )
+
+func (op operation) maxItems() int {
+	if op == smart {
+		return MaxSmartItems
+	}
+	return MaxItems
+}
 
 func (op operation) bounds(n int) (minGroups, maxGroups, maxChildren int) {
 	switch op {
@@ -57,7 +65,7 @@ func inputRules(lang string) string {
 }
 
 // Only local relationship hints in labels warrant extra grouping instructions.
-const relation = `(calls|imports|tests|route|feature) #([1-9]|1[0-2])`
+const relation = `(calls|imports|tests|route|feature) #([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-6])`
 
 var relationSuffix = regexp.MustCompile(`\[` + relation + `(, ` + relation + `)?\]$`)
 
@@ -68,14 +76,18 @@ func (op operation) instructions(source, lang string, items []Item) string {
 	var task, focus string
 	example := `{"groups":[{"title":"...","impact":"...","ids":[1]}]}`
 	switch op {
+	case smart:
+		task = fmt.Sprintf(local(
+			"SMART. 通读全部条目，归纳为 %d–%d 个主题。涉及代码时突出具体接口、行为、触发条件、例外和权限边界。每个 ID 只归入一个主题，不得遗漏。",
+			"SMART. Read all items together and form %d–%d topics. For code, highlight specific APIs, behavior, triggers, exceptions and permission boundaries. Assign each ID to just one topic and omit none."), lo, hi)
 	case blocks:
 		task = fmt.Sprintf(local(
-			"BLOCKS. 逐块独立概括，恰好 %d 组，每组一个 ID。只有元数据时仅描述元数据。",
-			"BLOCKS. Summarize each block independently in exactly %d groups with one ID each. For metadata alone, describe only that metadata."), n)
+			"BLOCKS. 按顺序逐块独立概括，恰好 %d 组，每组 ids 为只含一个整数的数组。即使相似也不要合并。只有元数据时仅描述元数据。",
+			"BLOCKS. In order, summarize each block independently in exactly %d groups. Each ids array must contain one integer. Never combine similar blocks. For metadata alone, describe only that metadata."), n)
 	case merge:
 		task = fmt.Sprintf(local(
-			"MERGE. 仅根据子摘要归纳为 %d–%d 个不同主题，每组 1–4 个 ID。尽量均衡，保留条件、分歧和不确定性。",
-			"MERGE. Combine only the child summaries into %d–%d distinct topics with 1–4 IDs each. Prefer balanced groups. Preserve conditions, disagreements and uncertainty."), lo, hi)
+			"MERGE. 仅根据子摘要归纳为 %d–%d 个不同主题，每组 1–4 个 ID，超过 4 个须拆分。优先保留叶摘要中具体的行为、触发条件、例外和权限边界，不抹去分歧和不确定性。",
+			"MERGE. Combine only the child summaries into %d–%d distinct topics with 1–4 IDs each. Split larger groups. Preserve concrete behavior, triggers, exceptions and permission boundaries from leaf summaries, plus disagreements and uncertainty."), lo, hi)
 	case tree:
 		minTopics, maxTopics, _ := merge.bounds(n)
 		task = fmt.Sprintf(local(
@@ -179,9 +191,14 @@ func decodeEnvelope(data []byte) (string, *Usage, error) {
 	return msg.Content, usage, nil
 }
 
-// Require each allowed top-level field exactly once. Decoding directly into
-// a struct would silently accept repeated keys or a case-insensitive match.
+// Require each allowed field exactly once.
 func decodeContent(text string, fields map[string]any) bool {
+	return decodeObject(text, fields) && len(fields) == 0
+}
+
+// Decode known fields at most once, removing them from fields. Decoding into
+// a struct would silently accept repeated keys or a case-insensitive match.
+func decodeObject(text string, fields map[string]any) bool {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
@@ -196,7 +213,7 @@ func decodeContent(text string, fields map[string]any) bool {
 		delete(fields, name)
 	}
 	end, err := decoder.Token()
-	return err == nil && end == json.Delim('}') && len(fields) == 0 && decoder.Decode(new(any)) == io.EOF
+	return err == nil && end == json.Delim('}') && decoder.Decode(new(any)) == io.EOF
 }
 
 func (op operation) decodeResponse(data []byte, n int) (Result, error) {
@@ -207,21 +224,25 @@ func (op operation) decodeResponse(data []byte, n int) (Result, error) {
 	}
 	// Only model groups are trusted as candidates. Usage, source locations
 	// and navigable line ranges must never come from the assistant's text.
-	var groups, topics []Group
-	output := map[string]any{"groups": &groups}
+	var rawGroups, rawTopics json.RawMessage
+	output := map[string]any{"groups": &rawGroups}
 	if op == tree {
-		output["topics"] = &topics
+		output["topics"] = &rawTopics
 	}
-	if !decodeContent(text, output) || !op.normalizeGroups(groups, n) {
+	if !decodeObject(summaryJSON(text), output) {
 		return result, errGroups
 	}
-	if op == tree {
-		if !merge.normalizeGroups(topics, n) {
-			return result, errGroups
+	groups := modelGroups(rawGroups)
+	topics := modelGroups(rawTopics)
+	if !op.normalizeGroups(groups, n) || op == tree && !merge.normalizeGroups(topics, n) {
+		if op == blocks || op == tree {
+			result.Partial = uniqueLeaves(groups, n)
+		} else if op == smart {
+			result.Partial = uniqueTopics(groups, n)
 		}
-		result.Topics = topics
+		return result, errGroups
 	}
-	result.Groups = groups
+	result.Groups, result.Topics = groups, topics
 	if op == blocks || op == tree {
 		// Valid ID coverage does not imply the provider preserved order.
 		result.Groups = make([]Group, n)
@@ -246,14 +267,14 @@ func ValidPartition(groups []Group, n int) bool {
 }
 
 func (op operation) validGroups(groups []Group, n int) bool {
-	if n < 1 || n > MaxItems {
+	if n < 1 || n > op.maxItems() {
 		return false
 	}
 	lo, hi, children := op.bounds(n)
 	if len(groups) < lo || len(groups) > hi {
 		return false
 	}
-	var seen [MaxItems + 1]bool
+	var seen [MaxSmartItems + 1]bool
 	count := 0
 	for _, g := range groups {
 		if !ValidText(g.Title, g.Impact) || len(g.IDs) == 0 || len(g.IDs) > children {

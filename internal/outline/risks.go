@@ -121,6 +121,12 @@ func riskCode(line string, comment *bool) string {
 // moved guards and unchanged statements cancel one-for-one in this block.
 // The caller may discard this copy of the list if the file fails validation.
 func (r *RiskList) Add(b Block) {
+	if b.riskHunks != nil {
+		for _, hunk := range b.riskHunks {
+			r.Add(hunk)
+		}
+		return
+	}
 	d := b.Detail
 	if d.Reading || b.Item.Evidence == "" || !riskPath(d.Path) {
 		return
