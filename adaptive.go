@@ -234,6 +234,12 @@ func (s *summarySession) directStep(ctx context.Context, q summaryQuery) (full.P
 		}
 		s.savePartition(ctx, d.hash, d.groups)
 	}
+	return s.finishDirect(), nil
+}
+
+// A restored smart review must also be a baseline for incremental edits.
+func (s *summarySession) finishDirect() full.Progress {
+	d := s.direct
 	keys := make([]string, len(d.evidence))
 	for i, e := range d.evidence {
 		keys[i] = e.Key()
@@ -243,7 +249,7 @@ func (s *summarySession) directStep(ctx context.Context, q summaryQuery) (full.P
 	s.quick.mu.Unlock()
 	d.Phase, d.Error, d.Covered, d.NextCost, d.Failed = "done", "", d.Total, 0, 0
 	d.members, d.items, d.citations = nil, nil, nil
-	return d.Progress, nil
+	return d.Progress
 }
 
 // Call with s.mu held. A drill-down always partitions a strictly smaller
@@ -272,10 +278,14 @@ func (s *summarySession) directTopics(evidence []full.Evidence, groups []provide
 	return out
 }
 
-func (s *summarySession) expandDirect(ctx context.Context, w http.ResponseWriter, v *view, node *summaryNode) {
+func (s *summarySession) expandDirect(ctx context.Context, w http.ResponseWriter, v *view, node *summaryNode, cacheOnly bool) {
 	key := directKey(node.evidence)
 	groups := s.partition(key, len(node.evidence), provider.ValidSmart)
 	cached := groups != nil
+	if cacheOnly && !cached {
+		sendJSON(w, http.StatusOK, map[string]bool{"miss": true})
+		return
+	}
 	var usage *provider.Usage
 	if !cached {
 		items := full.DirectItems(node.evidence)

@@ -55,7 +55,11 @@
 .ai-disclosure { margin: 0 0 14px; padding-top: 14px; border-top: 1px solid var(--edge) }
 #ai-cost { margin: -5px 0 17px }
 #ai-notice { color: var(--ink); margin: 0 0 12px }
-.ai-actions { gap: 10px; flex-wrap: wrap; justify-content: center }
+.ai-actions {
+  gap: 10px; flex-wrap: wrap; justify-content: center; position: sticky; bottom: 0;
+  padding: 12px 0; background: var(--paper); box-shadow: 0 -8px 10px var(--paper);
+}
+#ai-generate-branch { padding: 0 15px; height: 35px }
 .ai-actions button { height: 35px; padding: 0 14px }
 #ai-generate { flex: 1 }
 #ai-forget { color: var(--muted); padding: 0 5px }

@@ -10,8 +10,8 @@ const tokens = { prompt: 30, completion: 8, total: 38 };
 function setup(prefetch = false) {
   const requests = [], invalid = [];
   const usage = { calls: 0, unknown: 0, interrupted: 0, total: 0, prompt: 0, completion: 0 };
-  const load = (id, signal) => new Promise((resolve, reject) => {
-    requests.push({ id, signal, resolve, reject });
+  const load = (id, signal, page, cacheOnly) => new Promise((resolve, reject) => {
+    requests.push({ id, signal, cacheOnly, resolve, reject });
   });
   const tree = new SummaryTree(load, () => {}, usage, error => invalid.push(error));
   if (prefetch) tree.mode(true);
@@ -32,6 +32,31 @@ test('on demand loads only visited branches and reuses both local and server cac
   assert.equal(tree.current.groups[0].id, 'c');
   assert.deepEqual(ids(), ['root', 'a']);
   assert.deepEqual(usage, { ...tokens, calls: 1, unknown: 0, interrupted: 0 });
+});
+
+test('generating a restored branch never authorizes its siblings', async () => {
+  const { tree, requests, ids, usage } = setup(true);
+  const a = branch('a'), b = branch('b');
+  tree.restored = true;
+  await requests[0].resolve({ groups: [a, b], cached: true });
+  tree.visit(a);
+  assert.equal(requests[1].cacheOnly, true);
+  await requests[1].resolve({ miss: true });
+  tree.generate();
+  assert.equal(requests[2].cacheOnly, false);
+  await requests[2].resolve({ groups: [branch('a1')], usage: tokens });
+  assert.equal(requests[3].cacheOnly, false);
+  await requests[3].resolve({ groups: [branch('a11')], usage: tokens });
+  tree.back();
+  tree.mode(false);
+  tree.mode(true);
+  assert.deepEqual(ids(), ['root', 'a', 'a', 'a1']);
+  tree.visit(b);
+  assert.equal(requests[4].cacheOnly, true);
+  await requests[4].resolve({ miss: true });
+  assert.equal(b.missing, true);
+  assert.equal(usage.calls, 2);
+  assert.equal(requests.length, 5);
 });
 
 test('prefetch visits expandable siblings sequentially and never follows a grandchild', async () => {

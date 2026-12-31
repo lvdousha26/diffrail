@@ -116,26 +116,29 @@ func (op operation) instructions(source, lang string, items []Item) string {
 	switch source {
 	case "paper":
 		focus = local(
-			"按论文核心论点跨章节归纳主题。title 点明主张，impact 说明依据与适用范围。保留关键数字、实验条件、图表编号和反例。区分假设与结果，不能从图注猜测未见图像。每组用 links 标明有据可查的 claim 论点、method 方法、evidence 实验证据、limit 局限。每项 id 指向本批输入，note 提取一条事实，尽量在 24 字内。每组最多 6 项，缺依据时省略。主题可跨组共用出处，逐块摘要只能引用自身。唯一覆盖规则只约束 ids。",
-			"Group paper topics by central claims across sections. State each claim in title and its support and scope in impact. Preserve key numbers, test conditions, figure/table labels and counterexamples. Separate hypotheses from findings. Never infer unseen images from captions. In each group cite grounded links with role claim, method, evidence (experimental results) or limit. Use current input id and one short fact in note (aim for 12 words). Up to 6 links, omit unsupported roles. Topics can share sources across groups. Individual block summaries can cite only themselves. Unique coverage applies only to ids.")
+			"围绕论文的研究问题跨章节归纳。title 点明回应问题的核心主张，impact 说明证据支持到什么程度、适用于何种条件。保留关键数字、实验条件、图表编号和反例。区分假设与结果，不能从图注猜测未见图像。每组用 links 标明有据可查的 claim 论点、method 方法、evidence 实验证据、limit 局限。每项 id 指向本批输入，note 提取一条事实，尽量在 24 字内。每组最多 6 项，缺依据时省略。主题可跨组共用出处，逐块摘要只能引用自身。唯一覆盖规则只约束 ids。",
+			"Group paper claims across sections by research question. In title state the claim addressing that question. In impact explain what the evidence supports and under which conditions. Preserve key numbers, test conditions, figure/table labels and counterexamples. Separate hypotheses from findings. Never infer unseen images from captions. In each group cite grounded links with role claim, method, evidence (experimental results) or limit. Use current input id and one short fact in note (aim for 12 words). Up to 6 links, omit unsupported roles. Topics can share sources across groups. Individual block summaries can cite only themselves. Unique coverage applies only to ids.")
 		example = strings.ReplaceAll(example, `"ids":`, `"links":[{"role":"claim","id":1,"note":"..."}],"ids":`)
 	case "document":
 		focus = local(
-			"按文档的实际用途和结构梳理要点。论文要区分研究问题、方法、作者的主张、证据与局限。title 点明核心观点或章节作用，impact 说明依据、适用条件或实际含义。保留关键数字，别把假设当结论。",
-			"Follow the document's purpose and structure. For papers distinguish the question, method, claims, evidence and limitations. In title state the main point or section's role. In impact explain its support, scope or practical meaning. Preserve key figures and distinguish hypotheses from findings.")
+			"围绕文档要回答的读者问题梳理要点。title 点明核心观点或章节用途，impact 说明对读者的实际含义、依据或适用条件。论文区分研究问题、方法、主张、证据与局限。保留关键数字，别把假设当结论。",
+			"Group the document by the reader questions it answers. In title state the main point or section's purpose. In impact explain its practical meaning, support or scope. For papers distinguish the question, method, claims, evidence and limitations. Preserve key figures and distinguish hypotheses from findings.")
 	case "project":
 		focus = local(
-			"按现有项目的结构和模块职责组织。title 点明具体组件做什么，impact 说明可见的调用关系、数据流、依赖或运行条件。区分注释、测试预期和实际实现。",
-			"Organize the current project by structure and module responsibilities. In title name the component and what it does. In impact explain a visible call, data flow, dependency or runtime condition. Distinguish comments and test expectations from implementation.")
+			"按项目需求和模块职责组织。title 点明组件帮谁完成什么任务，impact 用可见的调用关系、数据流、依赖或运行条件说明实际作用。区分注释、测试预期和实际实现。",
+			"Group the project by needs and module responsibilities. In title state whom the component serves and why. In impact ground its role in a visible call, data flow, dependency or runtime condition. Distinguish comments and test expectations from implementation.")
 	case "compare":
 		focus = local(
-			"对比前后两个版本。title 说明哪里变了，impact 解释改变的含义。对代码关注行为和依赖，对文档和论文关注论点、证据、数值和适用条件，区分文字润色和实质变化。不推断额外历史。",
-			"Compare two versions. Name the change in title and explain its effect in impact. Focus on behavior and dependencies in code. For documents and papers, distinguish wording edits from changes to claims, evidence, figures and scope. Do not assume any other history.")
+			"对比前后两个版本。title 点明修订要解决的问题，impact 说明谁在何种条件下受到什么影响。代码关注行为和依赖，文档和论文区分文字润色与论点、证据、数值或适用条件的变化。不推断额外历史。",
+			"Compare two versions. In title name the problem the revision addresses. In impact explain who is affected, how and when. Focus on behavior and dependencies in code. For documents and papers, distinguish wording edits from changes to claims, evidence, figures and scope. Do not assume any other history.")
 	default:
 		focus = local(
-			"按行为归纳 Git 改动。title 说明具体组件和动作，impact 解释对用户、调用方或维护者的后果。保留重要删除、例外、权限及数据风险。",
-			"Group Git changes by behavior. In title name the component and concrete change. In impact explain a consequence for users, callers or maintainers. Retain important deletions, exceptions, permission and data risks.")
+			"按要解决的问题归纳 Git 改动。title 点明具体组件的目标，impact 说明什么条件下用户、调用方或维护者会看到何种行为变化。保留重要删除、例外、权限及数据风险。",
+			"Group Git changes by the problem they address. In title state the goal for the specific component. In impact explain what changes for users, callers or maintainers and when. Retain important deletions, exceptions, permission and data risks.")
 	}
+	focus += local(
+		"各层都要解释意图，避免罗列操作。意图不明时只写可观察的行为或事实。不要猜测动机或把目标当成已验证的效果。",
+		" Explain intent at every level. Avoid action lists. If intent is unclear, stick to observable behavior or facts. Never guess motives or present goals as proven results.")
 	focus += sourceNotation(source, lang, op != merge)
 	if op != blocks {
 		for _, item := range items {

@@ -29,7 +29,6 @@ function reply(items, number, system) {
 
 async function estimate(page, mock, contextTokens, persist = false) {
   await page.locator('#files .file').first().waitFor();
-  await page.locator('#ai-toggle').click();
   await page.locator('#ai-quick[aria-pressed="true"]').waitFor();
   const context = page.locator('#ai-context');
   assert.ok(await context.isHidden());

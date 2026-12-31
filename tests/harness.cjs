@@ -43,7 +43,9 @@ async function localURL(server) {
 
 const stages = review => Array.isArray(review) ? review : [review];
 
-async function runBrowser(fixture, review, { git = true, args = dir => [dir], locale = 'en-US', cacheHome = false } = {}) {
+async function runBrowser(fixture, review, {
+  git = true, args = dir => [dir], locale = 'en-US', cacheHome = false, viewport, beforeOpen,
+} = {}) {
   const temp = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(temp, 'diffrail-browser-'));
   const dir = git ? root : path.join(root, 'project');
@@ -69,7 +71,7 @@ async function runBrowser(fixture, review, { git = true, args = dir => [dir], lo
       const closed = new Promise(resolve => server.once('close', resolve));
       try {
         const url = await localURL(server);
-        const page = await browser.newPage({ locale, serviceWorkers: 'block' });
+        const page = await browser.newPage({ locale, viewport, serviceWorkers: 'block' });
         const problems = [];
         const origin = new URL(url).origin;
         page.on('pageerror', error => problems.push(error.message));
@@ -80,6 +82,8 @@ async function runBrowser(fixture, review, { git = true, args = dir => [dir], lo
           return route.abort();
         });
         page.setDefaultTimeout(10000);
+        // Desktop startup can request the local profile before goto resolves.
+        await beforeOpen?.(page);
         await page.goto(url);
         await step(page, data);
         await page.close();
@@ -165,7 +169,7 @@ async function runModelBrowser(fixture, reply, review, options) {
         await page.locator('#ai-key').fill(mock.key);
       };
       // Refuse any test configuration that could contact a real endpoint.
-      await page.route(new URL('/api/ai/start', page.url()).href, async route => {
+      await page.route(new URL(page.url()).origin + '/api/ai/{start,explain}', async route => {
         const { baseUrl, session } = route.request().postDataJSON();
         await mock.pause;
         return baseUrl === mock.endpoint || (!baseUrl && session) ? route.continue() : route.abort();
@@ -192,4 +196,14 @@ async function runModelBrowser(fixture, reply, review, options) {
   }
 }
 
-module.exports = { runBrowser, runModelBrowser };
+async function changeLanguage(page, value) {
+  await page.click('#settings');
+  await Promise.all([
+    page.waitForResponse('**/api/files?mode=all&force=1&initial=1'),
+    page.selectOption('#lang', value),
+  ]);
+  // Static documents share the loading state but hide the refresh button.
+  await page.locator('#refresh:not(.busy)').waitFor({ state: 'attached' });
+}
+
+module.exports = { runBrowser, runModelBrowser, changeLanguage };

@@ -76,7 +76,6 @@ async function review(page, write, mock) {
   await noBorder('#patch .hunk.current');
   await page.locator('#ai-toggle svg').waitFor();
   assert.equal((await page.locator('#ai-toggle').textContent()).trim(), '');
-  await click('#ai-toggle');
   await page.locator('#ai-quick[aria-pressed="true"]').waitFor();
   await click('#ai-full');
   await page.locator('#ai-full[aria-pressed="true"]').waitFor();

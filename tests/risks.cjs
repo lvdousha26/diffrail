@@ -47,7 +47,7 @@ async function review(page, edit, mock) {
   };
   await page.locator('#files .file').first().waitFor();
   await click('#live[aria-pressed="true"]');
-  await click('#ai-toggle');
+  await click('#ai-demand');
   await mock.configure();
   await click('#ai-all');
   await click('#ai-generate');
@@ -72,7 +72,6 @@ test('every-block review shows local risks for the current file before spending 
     const click = selector => page.locator(selector).click();
     await click('#live[aria-pressed="true"]');
     await page.locator('#files .file').filter({ hasText: risky }).click();
-    await click('#ai-toggle');
     await mock.configure();
     await click('#ai-full');
     await click('#ai-current');

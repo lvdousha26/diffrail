@@ -45,11 +45,13 @@ type message struct {
 }
 
 type window struct {
-	hwnd                     uintptr
-	url                      string
-	controller, view, denied *object
-	visible, closing         bool
-	err                      error
+	hwnd                      uintptr
+	url                       string
+	controller, view, denied  *object
+	ready, closing, minimized bool
+	icon, background          uintptr
+	releaseIcons              func()
+	err                       error
 }
 
 const (
@@ -84,12 +86,13 @@ func Run(ctx context.Context, url, dir string) error {
 	hwnd := w.hwnd
 	cancel := context.AfterFunc(ctx, func() { post.Call(hwnd, wmClose, 0, 0) })
 	defer cancel()
-	if err := webviewloader.CreateCoreWebView2EnvironmentWithOptions(w,
-		webviewloader.WithUserDataFolder(filepath.Join(cache, "Diffrail", "WebView2"))); err != nil {
+	w.showLoading()
+	// Keep the loading window cancellable if the runtime never calls back.
+	if ok, _, err := user.NewProc("SetTimer").Call(hwnd, 1, 15000, 0); ok == 0 {
 		return err
 	}
-	// Avoid an invisible server if a damaged runtime never calls back.
-	if ok, _, err := user.NewProc("SetTimer").Call(hwnd, 1, 15000, 0); ok == 0 {
+	if err := webviewloader.CreateCoreWebView2EnvironmentWithOptions(w,
+		webviewloader.WithUserDataFolder(filepath.Join(cache, "Diffrail", "WebView2"))); err != nil {
 		return err
 	}
 
@@ -123,11 +126,14 @@ func (w *window) create(dir string) error {
 		aware.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 	}
 	name := windows.StringToUTF16Ptr("Diffrail")
-	class := windowClass{name: name, proc: windows.NewCallback(w.handle)}
+	// Redraw the centered loading mark if resized before navigation.
+	class := windowClass{name: name, proc: windows.NewCallback(w.handle), style: 3} // CS_HREDRAW | CS_VREDRAW
 	if err := windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nil, &class.instance); err != nil {
 		return err
 	}
 	class.cursor, _, _ = user.NewProc("LoadCursorW").Call(0, 32512) // IDC_ARROW
+	class.icon = appIcon(class.instance)
+	w.icon, w.background = class.icon, loadingBackground()
 	if atom, _, err := user.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
 		return err
 	}
@@ -152,10 +158,12 @@ func (w *window) create(dir string) error {
 		return err
 	}
 	w.hwnd = hwnd
+	w.releaseIcons = setWindowIcons(hwnd, class.instance)
 	return nil
 }
 
 func (w *window) destroy() {
+	w.closing, w.ready = true, false
 	controller, view := w.controller, w.view
 	w.controller, w.view = nil, nil
 	if controller != nil {
@@ -170,13 +178,21 @@ func (w *window) destroy() {
 		w.denied = nil
 	}
 	user.NewProc("DestroyWindow").Call(w.hwnd)
+	if w.releaseIcons != nil {
+		w.releaseIcons()
+	}
 	w.hwnd = 0
 }
 
 func (w *window) handle(hwnd, msg, a, b uintptr) uintptr {
 	switch msg {
+	case 0x0014: // WM_ERASEBKGND
+		if !w.ready {
+			return w.paintLoading(hwnd, a)
+		}
 	case wmClose:
-		if !w.visible {
+		if !w.ready {
+			w.closing = true
 			post.Call(hwnd, wmExit, 0, 0)
 		} else if !w.closing {
 			w.closing = true
@@ -186,13 +202,14 @@ func (w *window) handle(hwnd, msg, a, b uintptr) uintptr {
 		}
 		return 0
 	case 0x0113: // WM_TIMER
-		if a == 1 && !w.visible {
+		if a == 1 && !w.ready && !w.closing {
 			w.fail(errors.New("WebView2 initialization timed out"))
 		}
 		return 0
 	case 0x0005: // WM_SIZE
-		if w.controller != nil {
-			if a == 1 { // SIZE_MINIMIZED
+		w.minimized = a == 1 // SIZE_MINIMIZED
+		if w.ready {
+			if w.minimized {
 				w.controller.call(putVisible, 0)
 			} else {
 				w.resize()
@@ -205,7 +222,7 @@ func (w *window) handle(hwnd, msg, a, b uintptr) uintptr {
 			w.controller.call(notifyMoved)
 		}
 	case 0x0007: // WM_SETFOCUS
-		if w.controller != nil {
+		if w.ready {
 			w.controller.call(moveFocus, 0)
 		}
 	}
@@ -240,6 +257,9 @@ func (w *window) resize() error {
 }
 
 func (w *window) fail(err error) {
+	if w.closing || w.hwnd == 0 {
+		return
+	}
 	w.err = err
 	post.Call(w.hwnd, wmExit, 0, 0)
 }

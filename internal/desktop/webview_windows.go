@@ -114,6 +114,9 @@ func init() {
 }
 
 func (w *window) EnvironmentCompleted(code webviewloader.HRESULT, env *webviewloader.ICoreWebView2Environment) webviewloader.HRESULT {
+	if w.closing || w.hwnd == 0 {
+		return 0
+	}
 	if code < 0 || env == nil {
 		w.fail(errors.New("cannot initialize WebView2"))
 		return 0
@@ -154,6 +157,9 @@ func (w *window) openPrivate(env *webviewloader.ICoreWebView2Environment) error 
 }
 
 func (w *window) created(code uintptr, controller *object) {
+	if w.closing || w.hwnd == 0 {
+		return
+	}
 	if int32(code) < 0 || controller == nil {
 		w.fail(errors.New("cannot create WebView2 controller"))
 		return
@@ -166,6 +172,11 @@ func (w *window) created(code uintptr, controller *object) {
 }
 
 func (w *window) configure() error {
+	// Navigate behind the native loading surface. Showing a new, empty
+	// controller first would flash a white frame in dark mode.
+	if err := w.controller.call(putVisible, 0); err != nil {
+		return err
+	}
 	if err := w.controller.call(getView, uintptr(unsafe.Pointer(&w.view))); err != nil {
 		return err
 	}
@@ -203,9 +214,6 @@ func (w *window) configure() error {
 		return err
 	}
 	if err := w.resize(); err != nil {
-		return err
-	}
-	if err := w.controller.call(putVisible, 1); err != nil {
 		return err
 	}
 	uri, err := windows.UTF16PtrFromString(w.url)
@@ -254,7 +262,7 @@ func (w *window) document(args *object) {
 func (w *window) popup(args *object) { args.call(putHandled, 1) }
 
 func (w *window) loaded(args *object) {
-	if w.visible {
+	if w.ready || w.closing || w.hwnd == 0 {
 		return
 	}
 	var success int32
@@ -262,15 +270,21 @@ func (w *window) loaded(args *object) {
 		w.fail(errors.New("cannot open the local viewer"))
 		return
 	}
-	user.NewProc("KillTimer").Call(w.hwnd, 1)
-	w.visible = true
-	show.Call(w.hwnd, windows.SW_SHOW)
-	// The first ShowWindow honors the launcher's STARTUPINFO even when that
-	// hides the window. The standalone viewer must still be discoverable.
-	if visible, _, _ := user.NewProc("IsWindowVisible").Call(w.hwnd); visible == 0 {
-		show.Call(w.hwnd, windows.SW_SHOW)
+	if !w.minimized {
+		if err := w.resize(); err != nil {
+			w.fail(err)
+			return
+		}
+		if err := w.controller.call(putVisible, 1); err != nil {
+			w.fail(err)
+			return
+		}
 	}
-	w.controller.call(moveFocus, 0)
+	user.NewProc("KillTimer").Call(w.hwnd, 1)
+	w.ready = true
+	if focused, _, _ := user.NewProc("GetFocus").Call(); focused == w.hwnd {
+		w.controller.call(moveFocus, 0)
+	}
 }
 
 // Closing a WebView controller bypasses the page's beforeunload check.

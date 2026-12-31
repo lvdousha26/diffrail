@@ -77,8 +77,37 @@ func TestReadingPromptsAndEstimates(t *testing.T) {
 	}
 }
 
+func TestSummaryIntentAcrossSourcesAndLevels(t *testing.T) {
+	c := mustClient(t, "http://127.0.0.1", "")
+	items := batchItems(5)
+	for _, lang := range []string{"zh", "en"} {
+		local := localize(lang)
+		for source, purpose := range map[string]string{
+			"git":      local("要解决的问题", "problem they address"),
+			"compare":  local("修订要解决的问题", "problem the revision addresses"),
+			"project":  local("帮谁完成什么任务", "whom the component serves"),
+			"document": local("读者问题", "reader questions"),
+			"paper":    local("研究问题", "research question"),
+		} {
+			c.SetSource(source)
+			for _, op := range []operation{overview, smart, blocks, tree, merge} {
+				prompt, err := c.prepare(op, lang, items)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, term := range []string{purpose, local("各层都要解释意图", "intent at every level"),
+					local("可观察的行为或事实", "observable behavior or facts"), local("猜测动机", "guess motives")} {
+					if !strings.Contains(prompt.system, term) {
+						t.Errorf("%s/%s operation %d omitted %q", source, lang, op, term)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestDiffSources(t *testing.T) {
-	for _, op := range []operation{overview, blocks, merge, tree} {
+	for _, op := range []operation{overview, smart, blocks, merge, tree} {
 		c := mustClient(t, "http://127.0.0.1", "")
 		items := batchItems(5)
 		want, err := c.requestBody(op, "en", items)

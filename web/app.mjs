@@ -6,11 +6,14 @@ import { Viewer } from './viewer.mjs';
 import { Editor } from './editor.mjs';
 import { overlay, selectTopicFile, tr } from './summary-view.mjs';
 import { updateCommits } from './commits.mjs';
+import { setupExplain } from './explain.mjs';
 
 setupUI();
 const viewer = new Viewer(() => openPanel('source'), () => openPanel('file'));
 const rail = new Rail(file => {
-  cancelOpening();
+  // Startup follows the latest selection. Only manual file actions
+  // belong to the file that was selected before the modules loaded.
+  if (opening?.action !== 'startup') cancelOpening();
   summary?.leaveSource();
   select(file);
 });
@@ -26,9 +29,12 @@ const editor = new Editor(async reopen => {
 let mode = sourceID ? 'all' : readPref('mode', 'all'), snapshot, active, loadingList, loadingPatch;
 const pathKey = () => 'path-' + (sourceID || mode);
 setupSources(() => !editor.active && !editor.busy);
-// The first panel action loads the controller and hover handlers. After
-// mounting, Summary owns the toggle and settings buttons as usual.
+// Load topic controls alongside the first patch on wide screens. The empty
+// chooser and small screens still pay nothing until the panel is requested.
 let summary, links, opening, retries = 0;
+const dismissExplanation = setupExplain(() => ({
+  mode, snapshot, active, summary, loadingPatch, editing: editor.active || editor.busy,
+}), () => openPanel('settings'));
 $('ai-toggle').onclick = () => opening ? cancelOpening() : openPanel('toggle');
 $('ai-settings').onclick = () => {
   $('options').hidePopover();
@@ -42,7 +48,7 @@ function cancelOpening() {
 
 async function openPanel(action) {
   if (!summary) {
-    const ticket = opening = { file: active };
+    const ticket = opening = { file: active, action };
     $('ai-toggle').setAttribute('aria-busy', 'true');
     // Some embedded browsers cache a failed import until its URL changes.
     const suffix = retries ? '?retry=' + retries : '';
@@ -53,7 +59,8 @@ async function openPanel(action) {
     if (!modules) return toast(retries === 1 ?
       tr('侧栏加载失败，请重试。', 'Could not load the panel. Try again.') :
       tr('侧栏仍无法加载，请刷新页面。', 'Could not load the panel. Reload this page.'));
-    if (editor.busy || editor.active || $('source-dialog').open) return;
+    if (editor.busy || editor.active || $('source-dialog').open ||
+        action === 'startup' && (overlay.matches || !active)) return;
     if ((action === 'file' || action === 'source') && active !== ticket.file) return;
     const [{ Summary }, { HoverLinks }] = modules;
     summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths), () => refresh(true));
@@ -66,6 +73,7 @@ async function openPanel(action) {
     syncFile();
   }
   if (action === 'source') return summary.source();
+  if (action === 'startup') return summary.open(false, true);
   summary.open(action !== 'toggle');
   if (action === 'file') summary.choose(true);
 }
@@ -184,7 +192,7 @@ function updateLive() {
   if (live && !document.hidden) timer = setTimeout(() => refresh(false), 2000);
 }
 
-async function refresh(force, retryPatch = true) {
+async function refresh(force, retryPatch = true, initial = false) {
   if (loadingList && !force) return;
   clearTimeout(timer);
   loadingList?.abort();
@@ -192,7 +200,7 @@ async function refresh(force, retryPatch = true) {
   loadingList = request;
   if (force) $('refresh').classList.add('busy');
   try {
-    const next = await list(mode, snapshot?.tag, force, request.signal);
+    const next = await list(mode, snapshot?.tag, force, request.signal, initial && mode === 'all');
     if (request.signal.aborted) return;
     $('alert').hidden = true;
     if (!next) return;
@@ -219,7 +227,11 @@ async function refresh(force, retryPatch = true) {
     const selected = next.files.find(f => f.path === targetPath)
       ?? next.files[Math.min(Math.max(index, 0), next.files.length - 1)];
     if (!selected || force || loadingPatch || headChanged || previous?.revision !== selected.revision || selected.path !== previous?.path) {
-      await select(selected, !!selected && previous?.path === selected.path, retryPatch);
+      const patch = select(selected, !!selected && previous?.path === selected.path, retryPatch);
+      if (initial && selected && next.files.some(f => !f.binary) && !overlay.matches && !summary && !opening) {
+        openPanel('startup');
+      }
+      await patch;
     }
   } catch (e) {
     if (request.signal.aborted) return;
@@ -249,6 +261,7 @@ async function refresh(force, retryPatch = true) {
 
 async function select(file, restore = false, retry = true) {
   if (editor.active || editor.busy) return;
+  dismissExplanation(true);
   loadingPatch?.abort();
   loadingPatch = null;
   $('viewer').classList.remove('changing');
@@ -323,6 +336,7 @@ function restoreSummary() {
 
 async function edit() {
   if (!active || $('edit').disabled || loadingPatch || editor.active || editor.busy) return;
+  dismissExplanation();
   returnToSummary ||= !$('summary').hidden;
   cancelOpening();
   summary?.close(true);
@@ -337,6 +351,7 @@ $('mode').onchange = () => {
     return;
   }
   $('mode').blur();
+  dismissExplanation();
   mode = $('mode').value;
   remember('mode', mode);
   loadingPatch?.abort();
@@ -414,4 +429,4 @@ document.addEventListener('visibilitychange', () => {
   clearTimeout(timer);
   if (!document.hidden && live && !snapshot?.kind) refresh(false);
 });
-refresh(true);
+refresh(true, true, true);

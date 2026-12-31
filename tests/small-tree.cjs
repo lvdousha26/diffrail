@@ -30,7 +30,6 @@ async function review(page, { dir, write }, mock) {
   const run = () => click('#full-run');
   await page.locator('#files .file').first().waitFor();
   await click('#live[aria-pressed="true"]');
-  await click('#ai-toggle');
   await click('#ai-full');
   await mock.configure();
   await click('#ai-all');

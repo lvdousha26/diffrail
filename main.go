@@ -15,13 +15,15 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/lvdousha26/diffrail/internal/desktop"
 )
 
-const version = "0.8.0"
+const version = "0.9.0"
 
 //go:embed THIRD_PARTY_NOTICES.txt
 var licenses string
@@ -72,19 +74,42 @@ func run() (result error) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	repo, err := openSelection(ctx, flag.Args(), *project)
-	if err != nil {
-		return err
-	}
-
+	native := desktop.Supported && !*managed && !*browser && !*noOpen
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
 	host, token := listener.Addr().String(), rand.Text()
+	source := &initialSource{ready: make(chan struct{})}
+	load := func() {
+		repo, err := openSelection(ctx, flag.Args(), *project)
+		if err != nil {
+			source.err = err
+			close(source.ready)
+			stop()
+			return
+		}
+		a := newApp(repo, *readOnly)
+		source.api = newSources(a)
+		if native {
+			go a.warmStart(ctx)
+		}
+		close(source.ready)
+	}
+	if native {
+		go load()
+	} else {
+		// CLI and managed callers expect invalid arguments to fail before
+		// a URL or a "ready" message is written.
+		load()
+		if source.err != nil {
+			return source.err
+		}
+	}
 	server := &http.Server{
-		Handler:           newHandler(host, token, repo, *readOnly),
+		Handler:           localHandler(host, token, source),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       20 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -100,18 +125,21 @@ func run() (result error) {
 			return err
 		}
 	} else {
-		if desktop.Supported && !*browser && !*noOpen {
+		if native {
 			// Successful desktop sessions never print the private access URL.
-			if err := desktop.Run(ctx, url, repo.Dir); err == nil || ctx.Err() != nil {
+			if err := desktop.Run(ctx, url, windowLabel(flag.Args())); err == nil || ctx.Err() != nil {
 				stop()
 			} else {
 				desktop.AttachTerminal(true)
 				fmt.Fprintln(os.Stderr, "WebView2 unavailable. Opening your browser.", err)
 			}
+			if err := source.wait(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				return err
+			}
 		}
 		if ctx.Err() == nil {
 			desktop.AttachTerminal(true)
-			if err := launchBrowser(url, repo.Dir, *noOpen); err != nil {
+			if err := launchBrowser(url, source.api.root.repo.Dir, *noOpen); err != nil {
 				return err
 			}
 		}
@@ -124,6 +152,53 @@ func run() (result error) {
 		defer cancel()
 		return server.Shutdown(shutdown)
 	}
+}
+
+// Publish the immutable source once to all first-load requests. Canceling
+// a refresh must not block the next request or cancel the user's selection.
+type initialSource struct {
+	ready chan struct{}
+	api   *sources
+	err   error
+}
+
+func (s *initialSource) wait(ctx context.Context) error {
+	select {
+	case <-s.ready:
+	case <-ctx.Done():
+		// A failed selection publishes its error before closing the window.
+		// A user close must not wait for an uninterruptible filesystem read.
+		select {
+		case <-s.ready:
+		default:
+			return ctx.Err()
+		}
+	}
+	return s.err
+}
+
+func (s *initialSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := s.wait(r.Context()); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			fail(w, http.StatusGatewayTimeout, "source is still opening")
+		} else if !errors.Is(err, context.Canceled) {
+			fail(w, http.StatusServiceUnavailable, "unable to open source")
+		}
+		return
+	}
+	s.api.ServeHTTP(w, r)
+}
+
+func windowLabel(args []string) string {
+	if len(args) == 0 {
+		dir, _ := os.Getwd()
+		return dir
+	}
+	name := args[len(args)-1]
+	if strings.Contains(name, "://") {
+		return "Diffrail"
+	}
+	return filepath.Base(name)
 }
 
 func launchBrowser(url, dir string, noOpen bool) error {

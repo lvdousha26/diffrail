@@ -6,7 +6,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -44,10 +43,6 @@ func newSources(root *app) *sources {
 }
 
 func (s *sources) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !strings.HasPrefix(r.URL.Path, "/api/") {
-		s.root.routes.ServeHTTP(w, r)
-		return
-	}
 	id := r.Header.Get(sourceHeader)
 	switch {
 	case r.Method == "POST" && r.URL.Path == "/api/open":

@@ -58,6 +58,7 @@ type summarySession struct {
 
 type summaryNode struct {
 	title, impact string
+	paper         *paperCard
 	depth         int
 	pages         map[int][]topic
 	pageCount     int
@@ -162,36 +163,15 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, review.ErrStale.Error())
 		return
 	}
-	var scope outline.Scope
-	skipped := 0
-	for _, f := range files {
-		if q.Path != "" && f.Path != q.Path {
-			continue
-		}
-		if !f.CanSummarize() || outline.SensitivePath(f.Path) || outline.SensitivePath(f.OldPath) {
-			skipped++
-			continue
-		}
-		scope.Files = append(scope.Files, f)
-	}
+	scope, skipped := summaryScope(files, q.Path)
 	if len(scope.Files) == 0 {
 		fail(w, http.StatusUnprocessableEntity, outline.ErrEmpty.Error())
 		return
 	}
-	slices.SortFunc(scope.Files, func(a, b review.File) int { return cmp.Compare(a.Path, b.Path) })
-
-	var book *paperBook
-	if q.Paper {
-		if len(scope.Files) != 1 {
-			fail(w, http.StatusBadRequest, "select a single document")
-			return
-		}
-		index, err := paper.Build(r.Context(), a.repo, q.Mode, scope.Files[0])
-		if err != nil {
-			summaryError(w, err)
-			return
-		}
-		book = &paperBook{index, a.repo}
+	s := q.newSession(scope, files[q.Path].Revision, skipped)
+	if err := s.indexPaper(r.Context(), a.repo); err != nil {
+		summaryError(w, err)
+		return
 	}
 	ss := &a.sessions
 	ss.mu.Lock()
@@ -200,8 +180,6 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "source expired")
 		return
 	}
-	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(), paper: q.Paper, book: book,
-		path: q.Path, revision: files[q.Path].Revision, fullReview: q.Full, contextTokens: q.ContextTokens, skipped: skipped}
 	if q.Session != "" {
 		previous := ss.lookup(q.Session)
 		if previous == nil {
@@ -232,37 +210,75 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		s.client = client
 		s.providerID = fingerprint(strings.TrimSpace(q.BaseURL), strings.TrimSpace(q.Model))
 	}
-	s.client = s.client.WithWindow(q.ContextTokens)
-	s.client.SetSource(a.repo.Kind)
-	if s.paper {
-		s.client.SetSource("paper")
-	}
 	if len(ss.entries) >= 8 {
 		fail(w, http.StatusTooManyRequests, "too many AI sessions")
 		return
 	}
-	if ss.entries == nil {
-		ss.entries = make(map[string]*summarySession)
+	s.configure(a.repo, probe, q.Persist)
+	id := ss.register(s)
+	sendJSON(w, http.StatusOK, map[string]any{"session": id, "files": len(scope.Files), "skipped": skipped})
+}
+
+func reviewable(f review.File) bool {
+	return f.CanSummarize() && !outline.SensitivePath(f.Path) && !outline.SensitivePath(f.OldPath)
+}
+
+func summaryScope(files map[string]review.File, path string) (outline.Scope, int) {
+	var scope outline.Scope
+	skipped := 0
+	for _, f := range files {
+		if path != "" && f.Path != path {
+			continue
+		}
+		if !reviewable(f) {
+			skipped++
+			continue
+		}
+		scope.Files = append(scope.Files, f)
 	}
-	id := rand.Text()
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	slices.SortFunc(scope.Files, func(a, b review.File) int { return cmp.Compare(a.Path, b.Path) })
+	return scope, skipped
+}
+
+func (q summaryConfig) newSession(scope outline.Scope, revision string, skipped int) *summarySession {
+	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, paper: q.Paper,
+		path: q.Path, revision: revision, fullReview: q.Full, contextTokens: q.ContextTokens, skipped: skipped}
 	s.root = &summaryNode{scope: scope, expandable: true}
 	s.nodes = map[string]*summaryNode{"root": s.root}
+	return s
+}
+
+func (s *summarySession) indexPaper(ctx context.Context, repo *review.Repo) error {
+	if !s.paper {
+		return nil
+	}
+	if len(s.root.scope.Files) != 1 {
+		return outline.ErrEmpty
+	}
+	index, err := paper.Build(ctx, repo, s.mode, s.root.scope.Files[0])
+	if err == nil {
+		s.book = &paperBook{index, repo}
+	}
+	return err
+}
+
+func (s *summarySession) configure(repo *review.Repo, probe string, persist bool) {
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.client = s.client.WithWindow(s.contextTokens)
+	s.client.SetSource(repo.Kind)
+	if s.paper {
+		s.client.SetSource("paper")
+	}
 	if s.quick == nil {
 		s.quick = &quickMemo{results: make(map[[32]byte][]provider.Group)}
 	}
-	if q.Full && s.memo == nil {
+	if s.fullReview && s.memo == nil {
 		s.memo = &full.Memo{}
 	}
-	if q.Persist {
-		// A checkout has a stable absolute directory across edits. For imports
-		// the directory is just a display name, so also bind to the content.
-		if a.repo.Kind == "" {
-			probe = ""
-		}
+	if persist {
 		s.disk = &topicCache{
 			owner:      s.ctx,
-			source:     fingerprint(a.repo.Kind, a.repo.Dir, probe),
+			source:     cacheSource(repo, probe),
 			namespace:  fingerprint(s.providerID, s.lang, s.mode, s.path),
 			generation: cacheGeneration.Load(),
 		}
@@ -270,19 +286,29 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 			s.disk.namespace = fingerprint(s.disk.namespace, "paper-v1")
 		}
 	}
+}
+
+// Caller holds ss.mu. An incomplete cache lookup never owns a session slot.
+func (ss *summarySessions) register(s *summarySession) string {
+	if ss.entries == nil {
+		ss.entries = make(map[string]*summarySession)
+	}
+	id := rand.Text()
+	s.lastUse = time.Now()
 	s.expiry = time.AfterFunc(sessionLifetime, func() { ss.expire(id) })
 	ss.entries[id] = s
-	sendJSON(w, http.StatusOK, map[string]any{"session": id, "files": len(scope.Files), "skipped": skipped})
+	return id
 }
 
 type summaryQuery struct {
-	Session string `json:"session"`
-	Node    string `json:"node"`
-	File    int    `json:"file"`
-	Page    int    `json:"page"`
-	Cursor  *int   `json:"cursor"`
-	Budget  int    `json:"budget"`
-	Purge   bool   `json:"purge"`
+	CacheOnly bool   `json:"cacheOnly"`
+	Session   string `json:"session"`
+	Node      string `json:"node"`
+	File      int    `json:"file"`
+	Page      int    `json:"page"`
+	Cursor    *int   `json:"cursor"`
+	Budget    int    `json:"budget"`
+	Purge     bool   `json:"purge"`
 }
 
 // A writer touching another file must not cancel an in-flight single-file
@@ -319,7 +345,7 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 	step := r.URL.Path == "/api/ai/step"
 	plan := r.URL.Path == "/api/ai/plan"
 	summarize := r.URL.Path == "/api/ai/summarize"
-	if q.Session == "" || q.Purge && !forget || (q.Node == "") != (plan || step || forget) || !source && q.File != 0 || !source && !summarize && q.Page != 0 ||
+	if q.Session == "" || q.CacheOnly && !summarize || q.Purge && !forget || (q.Node == "") != (plan || step || forget) || !source && q.File != 0 || !source && !summarize && q.Page != 0 ||
 		step != (q.Cursor != nil) || step && *q.Cursor < 0 || q.Budget < 0 || !step && q.Budget != 0 {
 		fail(w, http.StatusBadRequest, "invalid summary request")
 		return
@@ -378,10 +404,11 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, http.StatusOK, page)
 		return
 	}
-	a.summarize(ctx, w, v, s, node, scope, q.Page)
+	a.summarize(ctx, w, v, s, node, scope, q)
 }
 
-func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *summarySession, node *summaryNode, scope outline.Scope, page int) {
+func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *summarySession, node *summaryNode, scope outline.Scope, q summaryQuery) {
+	page := q.Page
 	// Never hold a view or session lock during a scan or provider request.
 	s.mu.Lock()
 	if node.depth == maxTopicDepth-1 && len(node.children) > 0 {
@@ -430,14 +457,10 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 	defer func() { s.mu.Lock(); node.busy = false; s.mu.Unlock() }()
 
 	if len(node.evidence) != 0 {
-		s.expandDirect(ctx, w, v, node)
+		s.expandDirect(ctx, w, v, node, q.CacheOnly)
 		return
 	}
-	prepare := outline.Prepare
-	if s.paper {
-		prepare = outline.PreparePaper
-	}
-	plan, err := prepare(ctx, a.repo, s.mode, scope)
+	input, err := s.quickPlan(ctx, a.repo, scope)
 	if err != nil {
 		summaryError(w, err)
 		return
@@ -446,11 +469,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		summaryError(w, review.ErrStale)
 		return
 	}
-	prepareItems := plan.RelatedItems
-	if s.paper {
-		prepareItems = plan.PaperItems
-	}
-	result, cached, err := s.quickResult(ctx, prepareItems())
+	result, cached, err := s.quickResult(ctx, input, q.CacheOnly)
 	if err != nil {
 		sendJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "usage": result.Usage, "requested": true})
 		return
@@ -459,8 +478,21 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		sendJSON(w, http.StatusConflict, map[string]any{"error": review.ErrStale.Error(), "usage": result.Usage, "requested": !cached})
 		return
 	}
+	if q.CacheOnly && !cached {
+		sendJSON(w, http.StatusOK, map[string]bool{"miss": true})
+		return
+	}
 	s.mu.Lock()
-	for _, g := range result.Groups {
+	s.quickTopics(node, input.plan, result.Groups)
+	s.mu.Unlock()
+	if node == s.root && !q.CacheOnly {
+		s.rememberReview(ctx)
+	}
+	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": cached, "cacheWarning": s.cacheWarning()})
+}
+
+func (s *summarySession) quickTopics(node *summaryNode, plan outline.Plan, groups []provider.Group) {
+	for _, g := range groups {
 		scope, detail := plan.Combine(g.IDs)
 		id := rand.Text()
 		depth := node.depth + 1
@@ -476,8 +508,6 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		}
 		node.groups = append(node.groups, group)
 	}
-	s.mu.Unlock()
-	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": cached, "cacheWarning": s.cacheWarning()})
 }
 
 func summaryError(w http.ResponseWriter, err error) {

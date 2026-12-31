@@ -23,7 +23,7 @@ import (
 // used for the preview and Changes for paging, source links and summaries.
 type StaticFile struct {
 	Path, OldPath, Status, Patch string
-	Binary                       bool
+	Binary, Paper                bool
 	Added, Deleted               int
 	Changes                      []Change
 	PDF                          []byte `json:"-"`
@@ -76,6 +76,7 @@ func NewStatic(name, kind string, inputs []StaticFile, skipped int) (*Repo, erro
 		Snapshot: Snapshot{Kind: kind, Skipped: skipped, Files: make([]File, len(inputs))},
 		data:     make([]staticData, len(inputs)),
 	}
+	s.Paper = kind == "document" && len(inputs) == 1 && inputs[0].Paper
 	seen := make(map[string]bool, len(inputs))
 	probe := sha256.New()
 	fmt.Fprintf(probe, "%s\x00%s\x00%d\x00", name, kind, skipped)

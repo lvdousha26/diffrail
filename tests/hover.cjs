@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { runModelBrowser } = require('./harness.cjs');
+const { changeLanguage, runModelBrowser } = require('./harness.cjs');
 
 function fixture(dir, git) {
   const beta = path.join(dir, 'beta.js');
@@ -66,13 +66,12 @@ async function review(page, _, mock) {
   assert.equal(await lang.inputValue(), 'auto');
   for (const value of ['en', 'zh', 'auto']) {
     const zh = value === 'zh';
-    await click('#settings');
-    await Promise.all([page.waitForResponse('**/api/files?mode=all&force=1'), lang.selectOption(value)]);
+    await changeLanguage(page, value);
     assert.equal(await lang.inputValue(), value);
     assert.equal(await page.locator('html').getAttribute('lang'), zh ? 'zh-CN' : 'en');
     assert.equal(await page.locator('#split').textContent(), zh ? '并排' : 'Split');
     await page.locator('#files .file').filter({ hasText: 'alpha.js' }).click();
-    await click('#ai-toggle');
+    await click('#ai-demand');
     await mock.configure();
     await click('#ai-all');
     await click('#ai-generate');

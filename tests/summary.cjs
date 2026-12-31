@@ -58,6 +58,7 @@ async function review(page, large, mock) {
   count(0);
 
   if (!await page.locator('#summary').isVisible()) await click('#ai-toggle');
+  await click('#ai-demand');
   await page.locator('#ai-base').fill(endpoint);
   await page.locator('#ai-model').fill('local-mock');
   await page.locator('#ai-key').fill(key);

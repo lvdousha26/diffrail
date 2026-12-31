@@ -52,7 +52,7 @@ export class SummaryTree {
     if (!this.job) return;
     this.job.controller.abort();
     this.job = null;
-    if (!this.local) this.usage.interrupted++;
+    if (!this.local && !this.cacheOnly) this.usage.interrupted++;
   }
 
   stop() {
@@ -67,9 +67,23 @@ export class SummaryTree {
     this.pump();
   }
 
+  // Generation in a restored tree authorizes only the chosen branch.
+  // Going back to a cached parent leaves its other children local-only.
+  get cacheOnly() {
+    return this.restored && !this.trail.some(node => node.authorized);
+  }
+
+  generate() {
+    if (!this.current.missing || this.job) return;
+    this.current.authorized = true;
+    this.current.missing = false;
+    this.resume();
+  }
+
   pump() {
     if (!this.job && !this.paused) {
-      const node = !this.current.groups ? this.current : this.prefetch && this.trail.length < 4 &&
+      const node = !this.current.groups ? !this.current.missing && this.current :
+        !this.cacheOnly && this.prefetch && this.trail.length < 4 &&
         this.current.groups.find(child => child.expandable && !child.outdated && !child.groups && !child.error);
       if (node) {
         this.job = { node, controller: new AbortController() };
@@ -82,14 +96,15 @@ export class SummaryTree {
   async run(job) {
     const { node, controller } = job;
     try {
-      const result = await this.load(node.id, controller.signal, node.page || 0);
+      const result = await this.load(node.id, controller.signal, node.page || 0, !!this.cacheOnly);
       if (job !== this.job) return;
-      node.groups = result.groups;
+      if (result.miss) node.missing = true;
+      else node.groups = result.groups;
       if (result.pages) {
         node.pages = result.pages;
         node.page ??= 0;
       }
-      if (!result.cached) this.record(result.usage);
+      if (!result.miss && !result.cached) this.record(result.usage);
     } catch (e) {
       if (job !== this.job) return;
       if (e.requested) this.record(e.usage);

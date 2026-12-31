@@ -25,7 +25,6 @@ async function reading(page) {
   await page.locator('body.reading.static-source').waitFor();
   await page.locator('#patch .read-line').first().waitFor();
   assert.equal(await page.locator('#patch .sign, #files .status').count(), 0);
-  await page.locator('#ai-toggle').click();
   await page.locator('#ai-setup').waitFor();
   await noHistory(page);
 }
@@ -38,7 +37,7 @@ async function noHistory(page) {
 
 async function summarize(page, mock, full = false) {
   const click = selector => page.locator(selector).click();
-  if (full) await click('#ai-full');
+  await click(full ? '#ai-full' : '#ai-demand');
   await mock.configure();
   mock.count(0);
   await click('#ai-generate');
@@ -129,7 +128,6 @@ test('retain insertions and deletions in a static patch without live controls', 
   runModelBrowser(patch, reply, async (page, _, mock) => {
     await page.locator('body.static-source:not(.reading)').waitFor();
     await page.locator('#patch .add').first().waitFor();
-    await page.locator('#ai-toggle').click();
     await page.locator('#ai-selected').waitFor();
     assert.doesNotMatch(await page.locator('#ai-selected').textContent(), /\bHEAD\b/);
     const topics = await summarize(page, mock);

@@ -36,6 +36,7 @@ type Snapshot struct {
 	Head    string `json:"head"`
 	Files   []File `json:"files"`
 	Kind    string `json:"kind,omitempty"`
+	Paper   bool   `json:"paper,omitempty"` // Suggested reading mode for a single document.
 	Skipped int    `json:"skipped,omitempty"`
 }
 

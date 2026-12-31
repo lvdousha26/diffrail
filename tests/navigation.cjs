@@ -45,7 +45,7 @@ async function review(page, edit, mock) {
   const click = selector => page.locator(selector).click();
   await click('#live[aria-pressed="true"]');
   await page.locator('#files .file').first().waitFor();
-  await click('#ai-toggle');
+  await click('#ai-demand');
   await mock.configure();
   await click('#ai-all');
   await click('#ai-generate');

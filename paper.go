@@ -64,6 +64,7 @@ func (s *summarySession) cite(t *topic, links []full.PaperLink) {
 	card := &paperCard{Page: b.repo.PDFPageForLine(t.New), Links: []paperSource{}}
 	t.Paper = card
 	node := s.nodes[t.ID]
+	node.paper = card
 	sources := slices.Clone(node.sources)
 	if len(sources) == 0 {
 		sources = []outline.Scope{node.scope}

@@ -138,6 +138,9 @@ func (a *app) fullReview(ctx context.Context, w http.ResponseWriter, v *view, s 
 				s.disk.save(ctx, "tree", data)
 			}
 		}
+		if fresh {
+			s.rememberReview(ctx)
+		}
 	}
 	sendJSON(w, http.StatusOK, struct {
 		full.Progress

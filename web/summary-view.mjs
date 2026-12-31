@@ -121,12 +121,31 @@ function topicFiles(node, paths, read) {
   return root;
 }
 
+// Updating only the drill affordance leaves the selected text and the
+// question composer in place as background requests finish.
+export function topicProgress(list, tree) {
+  tree.current.groups.forEach((node, index) => {
+    if (node.outdated) return;
+    const row = list.children[index];
+    const drill = row.querySelector('.drill');
+    const arrow = drill.querySelector('i');
+    const active = tree.job?.node === node;
+    arrow.classList.toggle('busy', active);
+    if (node.expandable) arrow.replaceChildren(icon(active ? 'refresh' : 'right'));
+    drill.title = !node.expandable ? t('Source') : node.groups || tree.local ? tr('查看子主题', 'Show subtopics') :
+      tr('展开并总结这一组', 'Summarize this group');
+    row.querySelector('.topic-error')?.remove();
+    if (node.error) row.append(element('span', 'topic-error', node.error));
+  });
+}
+
 // The model only supplies plain text. Paths, counts and source navigation
 // are derived from the local repository and never interpreted as markup.
 export function topics(tree, read, related, singleDocument = false) {
   const list = element('ul', 'topics');
   tree.current.groups.forEach(node => {
     const row = element('li', 'topic');
+    row.dataset.node = node.id;
     if (node.outdated) {
       row.className = 'outdated';
       row.append(element('b', '', node.title), element('span', '', tr('待更新', 'Out of date')));
@@ -138,14 +157,9 @@ export function topics(tree, read, related, singleDocument = false) {
     row.addEventListener('focusout', () => related());
     const drill = element('button', 'drill');
     const next = node.expandable;
-    const active = tree.job?.node === node;
     const text = element('span', 'topic-copy');
     text.append(element('b', '', node.title), element('span', 'impact', node.impact));
-    const arrow = element('i', active ? 'busy' : '');
-    if (next) arrow.append(icon(active ? 'refresh' : 'right'));
-    drill.append(text, arrow);
-    drill.title = !next ? t('Source') : node.groups || tree.local ? tr('查看子主题', 'Show subtopics') :
-      tr('展开并总结这一组', 'Summarize this group');
+    drill.append(text, element('i'));
     drill.onclick = () => next ? tree.visit(node) : read(node);
     const meta = element('div', 'topic-meta');
     if (!singleDocument) meta.append(topicFiles(node, paths, read));
@@ -164,9 +178,9 @@ export function topics(tree, read, related, singleDocument = false) {
     source.onclick = () => read(node, paths.includes(activePath) ? paths.indexOf(activePath) : undefined);
     meta.append(element('span', 'spacer'), source);
     row.append(drill, meta);
-    if (node.error) row.append(element('span', 'topic-error', node.error));
     list.append(row);
   });
+  topicProgress(list, tree);
   return list;
 }
 
@@ -258,7 +272,10 @@ export function sourceLines(data) {
     const cell = element('div', 'source-line ' + kind);
     if (data.reading && line.text === '\f') cell.classList.add('page-break');
     cell.dataset[line.new ? 'line' : 'old'] = line.new || line.old;
-    const code = element('code', '', line.text);
+    const code = element('code');
+    // Keep synthetic line-ending labels outside the selectable source text.
+    if (line.continued) code.textContent = line.text;
+    else code.append(element('span', 'source-text', line.text));
     if (!data.reading && (line.noNewline || line.crlf)) {
       cell.title = line.noNewline ? t('No newline at end of file') : 'CRLF';
       if (line.noNewline || !previous?.crlf) code.append(element('span', 'ending', cell.title));

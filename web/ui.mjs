@@ -7,6 +7,7 @@ export function element(tag, cls, text) {
 }
 
 const paths = {
+  explain: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2ZM9.5 8a2.5 2.5 0 1 1 4 2c-1 .6-1.5.9-1.5 1.7M12 14h.01',
   pull: 'M5 8v8m14 0V9a4 4 0 0 0-4-4h-3m3-3-3 3 3 3M8 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM8 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM22 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
   outline: 'M4 5h3v3H4zM4 12h3v3H4zM11 6.5h9m-9 7h9M11 19h6',
   left: 'm15 6-6 6 6 6', first: 'M5 5v14m13-14-7 7 7 7', last: 'M19 5v14M6 5l7 7-7 7',
@@ -49,6 +50,9 @@ export function icon(name) {
 }
 
 const zh = {
+  'Explain selection': '划词解释', 'invalid selection': '无法解释这段选区，请重新选择。',
+  'sensitive selection': '选区或文件可能含敏感信息，未发送给模型。',
+  'selection outside review': '选区不在当前审阅范围内。',
   'Open original PDF': '查看原版 PDF', 'Paper mode': '论文模式',
   'Link claims to methods, evidence and limitations across sections.': '跨章节关联论点、方法、实验证据和局限。',
   'invalid topic question': '无法发送，请检查问题长度和敏感信息。',
@@ -185,7 +189,8 @@ export function setupUI() {
   const commands = [
     ['J K', 'Next / previous file'], ['N P', 'Next / previous hunk'], ['V', 'Mark reviewed'],
     ['U', 'Next unread file'], ['/', 'Filter files'], ['B', 'Toggle files'], ['D', 'Toggle split view'],
-    ['W', 'Wrap lines'], ['R', 'Refresh'], ['E', 'Edit file'], ['Ctrl/⌘ S', 'Save edits'], ['Esc', 'Close or cancel'],
+    ['W', 'Wrap lines'], ['R', 'Refresh'], ['Alt E', 'Explain selection'], ['E', 'Edit file'],
+    ['Ctrl/⌘ S', 'Save edits'], ['Esc', 'Close or cancel'],
   ];
   for (const [combo, title] of commands) {
     const row = element('div', '', t(title));

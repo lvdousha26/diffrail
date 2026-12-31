@@ -24,9 +24,11 @@ export class ModelProfile {
     remove.onclick = () => this.change('delete');
   }
 
-  async load() {
-    if (this.loaded) return;
-    this.loaded = true;
+  load() {
+    return this.loaded ??= this.read();
+  }
+
+  async read() {
     try {
       this.data = await post('ai/profile', { action: 'read' });
       // A slow local read must not overwrite a draft or attach an unseen key.
@@ -50,7 +52,8 @@ export class ModelProfile {
   expired() {
     if (!this.data?.savedId) return;
     this.edited = !this.usingSaved;
-    this.loaded = this.useSaved = false;
+    this.loaded = null;
+    this.useSaved = false;
     this.data = null;
     $('ai-profile-actions').hidden = true;
   }

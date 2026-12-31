@@ -1,11 +1,11 @@
-import { $, element, language, t, toast } from './ui.mjs';
+import { $, element, language, readPref, remember, t, toast } from './ui.mjs';
 import { fileRequest, post } from './api.mjs';
 import { ModelProfile } from './profile.mjs';
 import { SummaryTree } from './summary-tree.mjs';
 import { FullReview } from './full.mjs';
 import { TopicQuestions } from './ask.mjs';
 import { ReviewRisks } from './risks.mjs';
-import { blockPages, fileCount, pointSource, sourcePage, topics, tr } from './summary-view.mjs';
+import { blockPages, fileCount, pointSource, sourcePage, topicProgress, topics, tr } from './summary-view.mjs';
 
 const panel = $('summary');
 const content = $('ai-content');
@@ -54,7 +54,7 @@ function showUsage() {
 export class Summary {
   page = 'setup';
   currentFile = false;
-  prefetch = false;
+  prefetch = readPref('prefetch', 'yes') === 'yes';
 
   constructor(state, select, fit, related, refresh) {
     this.state = state;
@@ -75,9 +75,18 @@ export class Summary {
     $('ai-back').onclick = () => this.back();
     $('ai-all').onclick = () => this.choose(false);
     $('ai-current').onclick = () => this.choose(true);
-    $('ai-demand').onclick = () => this.mode(false);
-    $('ai-prefetch').onclick = () => this.mode(true);
-    $('ai-paper').onchange = () => this.method();
+    for (const [id, enabled] of [['ai-demand', false], ['ai-prefetch', true]]) {
+      $(id).onclick = () => {
+        remember('prefetch', enabled ? 'yes' : 'no');
+        this.mode(enabled);
+      };
+    }
+    // A slow cache read cannot replace a form the user has started editing.
+    for (const event of ['input', 'click']) $('ai-setup').addEventListener(event, () => this.cancelRestore(), true);
+    $('ai-paper').onchange = () => {
+      if (this.paperKey) remember(this.paperKey, $('ai-paper').checked ? 'yes' : 'no');
+      this.method();
+    };
     for (const name of methods) $('ai-' + name).onclick = () => this.method(name);
     $('ai-generate').onclick = () => this.start();
     $('ai-stop').onclick = () => {
@@ -116,9 +125,9 @@ export class Summary {
     this.fit();
   }
 
-  open(settings = false) {
+  open(settings = false, restore = false) {
     this.showPanel();
-    if (settings || !this.tree && this.page !== 'source') this.setup();
+    if (settings || !this.tree && this.page !== 'source') this.setup('', restore);
     else this.display(this.page);
     if (this.automatic) this.auto(true);
   }
@@ -143,6 +152,7 @@ export class Summary {
   }
 
   cancel() {
+    this.cancelRestore();
     this.closePDF?.();
     clearTimeout(this.autoTimer);
     this.questions.pause();
@@ -282,20 +292,104 @@ export class Summary {
     if (this.page === 'tree' && !this.full && !this.changed?.size) this.tree?.mode(enabled);
   }
 
-  setup(message = '') {
+  setup(message = '', restore = false) {
     this.cancel();
     this.auto(false);
     this.display('setup');
     this.method();
     this.choose(this.currentFile);
     notice(message);
-    this.profile.load();
+    const loaded = this.profile.load();
+    if (restore) this.restoreTopics(loaded);
+  }
+
+  cancelRestore() {
+    if (!this.restoring) return;
+    this.restoring.abort();
+    this.restoring = null;
+    $('ai-setup').removeAttribute('aria-busy');
+  }
+
+  async loadPaper() {
+    if (this.paperView) return;
+    try {
+      this.paperView = await import('./paper.mjs' + (this.paperRetry ? '?retry=1' : ''));
+    } catch {
+      this.paperRetry = true;
+      throw new Error(tr('论文视图加载失败，请重试。', 'Could not load the paper view. Try again.'));
+    }
+  }
+
+  async restoreTopics(loaded) {
+    const { active, snapshot, mode } = this.state();
+    const controller = this.restoring = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && this.state().snapshot === snapshot &&
+      this.state().active === active && !panel.hidden && !this.starting && !this.session;
+    let info;
+    try {
+      await loaded;
+      const { savedId, baseUrl, model } = this.profile.data || {};
+      if (!current() || !savedId || !this.profile.useSaved || this.profile.edited) return;
+      $('ai-setup').setAttribute('aria-busy', 'true');
+      // This endpoint cannot call the model on a miss. Do not start a
+      // normal review or silently enable persistence for another scope.
+      const readingMode = this.kind === 'document' ? $('ai-paper').checked : undefined;
+      info = await post('ai/restore', {
+        mode, path: active.path, tag: snapshot.tag, lang: language, savedId, baseUrl, model, paper: readingMode,
+      }, signal);
+      if (!info.cached || !current() || readingMode !== undefined && info.paper !== readingMode) return;
+      const { path = '', full, smart, paper, contextTokens } = info;
+      if (paper) await this.loadPaper();
+      if (!current()) return;
+      const review = { full, smart, paper, contextTokens };
+      if (smart) $('ai-context').value = String(contextTokens);
+      this.method(smart ? 'smart' : full ? 'full' : 'quick');
+      this.choose(!!path);
+      persist.checked = true;
+      this.selection = { mode, tag: snapshot.tag, path, review, revision: path && active.revision, revisions: revisions(snapshot, path) };
+      this.session = info.session;
+      this.lock(true, savedId);
+      this.counts = info;
+      this.attachTree(info, full);
+      this.tree.current.groups = info.groups;
+      this.tree.local = !!full && info.progress.strategy !== 'direct';
+      this.tree.restored = !this.tree.local;
+      if (full) {
+        this.full.stage = 'done';
+        this.full.planned = true;
+        // A free restore doesn't grant approval for a paid batch upgrade.
+        if (smart) this.full.approvedStrategy = 'direct';
+        this.full.progress = { ...info.progress, groups: info.groups };
+      }
+      this.display('tree');
+    } catch (e) {
+      if (current() && e.status !== 409) this.profile.report(e);
+    } finally {
+      if (info?.session && info.session !== this.session) post('ai/forget', { session: info.session }).catch(() => {});
+      if (this.restoring === controller) this.cancelRestore();
+    }
+  }
+
+  attachTree(info, full) {
+    this.tree = new SummaryTree(
+      (node, signal, page, cacheOnly) => post('ai/summarize', { session: info.session, node, page, cacheOnly }, signal),
+      () => this.render(), usage, e => this.invalidate(e));
+    this.tree.prefetch = !full && this.prefetch;
+    this.tree.local = full;
+    if (full) this.full = new FullReview(info, usage, () => this.fullProgress(), e => this.invalidate(e));
   }
 
   update() {
     const { snapshot, mode } = this.state();
-    if (this.kind !== snapshot?.kind) {
+    // A manual correction belongs to this document in this tab. Reloads
+    // for a language change keep it, but a different document starts fresh.
+    const revision = snapshot?.kind === 'document' && snapshot.files[0]?.revision;
+    const paperKey = revision ? 'paper-' + revision : null;
+    if (this.kind !== snapshot?.kind || this.paperKey !== paperKey) {
       this.kind = snapshot?.kind;
+      this.paperKey = paperKey;
+      $('ai-paper').checked = !!paperKey && readPref(paperKey, snapshot.paper ? 'yes' : 'no') === 'yes';
       this.reader = this.kind === 'project' || this.kind === 'document';
       if (this.kind) this.auto(false);
       $('ai-trail').setAttribute('aria-label', this.reader ? tr('阅读路径', 'Reading path') : t('Review history'));
@@ -336,6 +430,7 @@ export class Summary {
   }
 
   async start(update = false, automatic = false) {
+    this.cancelRestore();
     const { active, snapshot, mode } = this.state();
     if (this.starting || !snapshot || update && (!this.selection || this.kind) || !update && this.currentFile && !active) return;
     const path = update ? this.selection.path : this.currentFile ? active.path : '';
@@ -361,14 +456,8 @@ export class Summary {
     $('ai-update').disabled = true;
     notice();
     try {
-      if (review.paper && !this.paperView) {
-        try {
-          this.paperView = await import('./paper.mjs' + (this.paperRetry ? '?retry=1' : ''));
-        } catch {
-          this.paperRetry = true;
-          if (this.starting === ticket) notice(tr('论文视图加载失败，请重试。', 'Could not load the paper view. Try again.'));
-          return;
-        }
+      if (review.paper) {
+        await this.loadPaper();
         if (this.starting !== ticket) return;
       }
       // Creating the local session is separate from spending the first request.
@@ -389,13 +478,8 @@ export class Summary {
         return;
       }
       this.counts = info;
-      this.tree = new SummaryTree(
-        (node, signal, page) => post('ai/summarize', { session: info.session, node, page }, signal),
-        () => this.render(), usage, e => this.invalidate(e));
-      this.tree.prefetch = !full && this.prefetch;
-      this.tree.local = full;
+      this.attachTree(info, full);
       if (full) {
-        this.full = new FullReview(info, usage, () => this.fullProgress(), e => this.invalidate(e));
         if (previous?.limit) {
           const remaining = previous.limit - (previous.progress?.spent ?? 0);
           $('full-budget').value = Math.max(1, remaining);
@@ -581,10 +665,20 @@ export class Summary {
     scope.textContent = trail.length === 1 ? label : tr(`第 ${trail.length} 层`, `Level ${trail.length}`);
     scope.title = [label, ...trail.slice(1).map(n => n.title)].join(' / ');
     showUsage();
+    if (this.prefetchGroups && current.groups === this.prefetchGroups && !this.changed?.size && content.querySelector('.prefetch-status')) {
+      topicProgress(content.querySelector('.topics'), this.tree);
+      if (!background) {
+        content.querySelector('.prefetch-status').remove();
+        this.prefetchGroups = null;
+      }
+      return;
+    }
+    this.prefetchGroups = background ? current.groups : null;
     const next = document.createDocumentFragment();
     if (current.title) {
       const parent = element('div', 'topic-parent');
       const outdated = this.changed?.size && (current.paths || [current.path]).some(path => this.changed.has(path));
+      if (!outdated) parent.dataset.node = current.id;
       parent.append(element('b', '', current.title), element('span', 'impact', outdated ? tr('待更新', 'Out of date') : current.impact));
       next.append(parent);
     }
@@ -601,9 +695,17 @@ export class Summary {
         next.append(element('p', 'ai-status', tr(`已跳过 ${skipped} 个敏感或非文本文件`,
           `Skipped ${skipped} sensitive or non-text files`)));
       }
-      if (background) next.append(element('p', 'ai-status', tr('正在预取下一层…', 'Prefetching the next level…')));
+      if (this.tree.cacheOnly) next.append(element('p', 'ai-status', tr('本机缓存 · 缺少的主题需手动生成', 'Local cache · Generate missing topics manually')));
+      if (background) next.append(element('p', 'ai-status prefetch-status', tr('正在预取下一层…', 'Prefetching the next level…')));
     } else if (this.changed?.size) {
       next.append(element('p', 'ai-status', tr('更新后继续审阅。', 'Update to continue reviewing.')));
+    } else if (current.missing) {
+      const generate = element('button', 'solid', tr('生成本组摘要', 'Generate this topic'));
+      generate.id = 'ai-generate-branch';
+      generate.onclick = () => this.tree.generate();
+      next.append(element('p', 'ai-status', tr('本机没有这一组的缓存。生成时会将该组内容发给当前模型。',
+        'No cached result for this topic. Generating sends its content to the configured model.')),
+        element('p', 'ai-status', $('ai-cost').textContent), generate);
     } else if (job) {
       next.append(element('p', 'ai-status', this.reader ? tr('正在梳理内容…', 'Reading content…') : tr('正在整理改动…', 'Reading changes…')));
     } else {

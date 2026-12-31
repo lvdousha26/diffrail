@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lvdousha26/diffrail/internal/paper"
 	"github.com/lvdousha26/diffrail/internal/review"
 )
 
@@ -13,7 +14,8 @@ var declaration = regexp.MustCompile(`^(?:(?:export|default|public|private|async
 
 // Give the summarizer natural boundaries without changing physical line
 // numbers or inventing a history. Long sections are also bounded by WalkBlocks.
-func sections(lines []review.Change, ext string) {
+func sections(lines []review.Change, ext string, singleDocument bool) bool {
+	var detector paper.Detector
 	pdf := strings.EqualFold(ext, ".pdf")
 	page, size := 1, 0
 	fence := ""
@@ -33,6 +35,9 @@ func sections(lines []review.Change, ext string) {
 			} else if rest == "" && strings.HasPrefix(text, fence) {
 				fence = ""
 			}
+		} else if singleDocument && fence == "" && text != "" {
+			// Reuse the section pass. The detector limits its own work.
+			detector.Observe(text)
 		}
 		title := ""
 		switch {
@@ -54,4 +59,5 @@ func sections(lines []review.Change, ext string) {
 			size = len(c.Text) + 1
 		}
 	}
+	return detector.IsPaper()
 }

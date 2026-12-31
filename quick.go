@@ -22,18 +22,40 @@ type quickMemo struct {
 	last    *directSnapshot
 }
 
-func (s *summarySession) quickResult(ctx context.Context, items []provider.Item) (provider.Result, bool, error) {
+type quickInput struct {
+	plan  outline.Plan
+	items []provider.Item
+	hash  [32]byte
+}
+
+func (s *summarySession) quickPlan(ctx context.Context, repo *review.Repo, scope outline.Scope) (quickInput, error) {
+	prepare := outline.Prepare
+	if s.paper {
+		prepare = outline.PreparePaper
+	}
+	plan, err := prepare(ctx, repo, s.mode, scope)
+	if err != nil {
+		return quickInput{}, err
+	}
+	prepareItems := plan.RelatedItems
+	if s.paper {
+		prepareItems = plan.PaperItems
+	}
+	items := prepareItems()
 	key := sha256.New()
 	if err := json.NewEncoder(key).Encode(items); err != nil {
-		return provider.Result{}, false, err
+		return quickInput{}, err
 	}
-	hash := [32]byte(key.Sum(nil))
-	if cached := s.partition(hash, len(items), provider.ValidPartition); cached != nil {
-		return provider.Result{Groups: cached}, true, nil
+	return quickInput{plan, items, [32]byte(key.Sum(nil))}, nil
+}
+
+func (s *summarySession) quickResult(ctx context.Context, input quickInput, cacheOnly bool) (provider.Result, bool, error) {
+	if cached := s.partition(input.hash, len(input.items), provider.ValidPartition); cached != nil || cacheOnly {
+		return provider.Result{Groups: cached}, cached != nil, nil
 	}
-	result, err := s.client.Summarize(ctx, s.lang, items)
+	result, err := s.client.Summarize(ctx, s.lang, input.items)
 	if err == nil {
-		s.savePartition(ctx, hash, result.Groups)
+		s.savePartition(ctx, input.hash, result.Groups)
 	}
 	return result, false, err
 }

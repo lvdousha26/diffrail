@@ -45,9 +45,8 @@ async function review(page, edit, mock, full) {
   };
   await page.locator('#files .file').first().waitFor();
   await click('#live[aria-pressed="true"]');
-  await click('#ai-toggle');
   await mock.configure();
-  if (full) await click('#ai-full');
+  await click(full ? '#ai-full' : '#ai-demand');
   await click('#ai-all');
   await click('#ai-generate');
   if (full) await click('#full-run');
@@ -160,7 +159,7 @@ test('citations reveal the exact line inside a later page in both oversized and 
     const click = selector => page.locator(selector).click();
     await page.locator('#files .file').first().waitFor();
     await click('#live[aria-pressed="true"]');
-    await click('#ai-toggle');
+    await click('#ai-demand');
     await mock.configure();
     await click('#ai-all');
     await click('#ai-generate');

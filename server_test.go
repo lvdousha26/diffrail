@@ -70,7 +70,7 @@ type testClient struct {
 
 func client(repo *review.Repo, readOnly bool) testClient {
 	token := rand.Text()
-	return testClient{newHandler(testHost, token, repo, readOnly), token}
+	return testClient{localHandler(testHost, token, newSources(newApp(repo, readOnly))), token}
 }
 
 func (c testClient) request(t *testing.T, method, target, body string) *http.Request {

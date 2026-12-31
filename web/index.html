@@ -145,8 +145,8 @@
       <div id="ai-controls">
         <span id="ai-scope"></span>
         <div class="switch" id="ai-loading">
-          <button id="ai-demand" data-t="On demand" aria-pressed="true"></button>
-          <button id="ai-prefetch" data-t="Prefetch one level" aria-pressed="false"></button>
+          <button id="ai-demand" data-t="On demand" aria-pressed="false"></button>
+          <button id="ai-prefetch" data-t="Prefetch one level" aria-pressed="true"></button>
         </div>
       </div>
       <div id="ai-scroll">
@@ -278,6 +278,12 @@
     </div>
     <div id="commands"></div>
   </dialog>
+  <button id="explain-button" class="square" data-icon="explain" data-tip="Explain selection" data-key="Alt+E" hidden></button>
+  <div id="explain-popover" hidden>
+    <button id="explain-close" class="square" data-icon="close" data-tip="Close" data-key="Esc"></button>
+    <div id="explain-answer" role="status"></div>
+    <small id="explain-usage"></small>
+  </div>
   <div id="toast" hidden role="status"></div>
 </body>
 </html>

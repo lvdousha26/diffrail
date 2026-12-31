@@ -170,7 +170,7 @@ func (p pair) render(ctx context.Context, name, kind string, budget *int) (unifi
 		f.OldPath = p.before.Path
 	}
 	if kind != "compare" {
-		sections(f.Changes, path.Ext(name))
+		f.Paper = sections(f.Changes, path.Ext(name), kind == "document")
 	}
 	if kind == "document" && strings.EqualFold(path.Ext(name), ".pdf") {
 		f.PDF = p.after.Data

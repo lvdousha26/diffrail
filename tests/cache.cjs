@@ -21,13 +21,12 @@ async function verify(page, dir, mock) {
   const toggle = page.locator('#ai-persist');
   const review = async (full, reuse) => {
     await page.locator('#files .file').first().waitFor();
-    await click('#ai-toggle');
     await toggle.waitFor();
     assert.equal(await toggle.isChecked(), false);
     assert.equal(await page.locator('#ai-key').inputValue(), '');
     await mock.configure();
     await toggle.check();
-    if (full) await click('#ai-full');
+    await click(full ? '#ai-full' : '#ai-demand');
     await click('#ai-generate');
     if (full) {
       await page.locator('#full-stage').filter({ hasText: reuse ? 'Ready from cache' : 'Single-request tree' }).waitFor();

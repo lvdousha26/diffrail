@@ -89,6 +89,10 @@ func (c Client) PrepareFigure(lang, model, dataURL, caption string) (Figure, err
 }
 
 func (c *Client) ValidFigureAnswer(answer string) bool {
+	return c.validSingleAnswer(answer)
+}
+
+func (c *Client) validSingleAnswer(answer string) bool {
 	return shortLine(answer, maxAnswerRunes) && !c.containsKey(answer) && !strings.Contains(answer, "data:image/")
 }
 
@@ -96,10 +100,15 @@ func (f Figure) Read(ctx context.Context) (Answer, error) {
 	if f.client == nil {
 		return Answer{}, errInput
 	}
+	return f.client.singleAnswer(ctx, f.body)
+}
+
+// Figures and selections both return one plain-text answer without citations.
+func (c *Client) singleAnswer(ctx context.Context, body []byte) (Answer, error) {
 	if err := ctx.Err(); err != nil {
 		return Answer{}, err
 	}
-	data, err := f.client.post(ctx, f.body)
+	data, err := c.post(ctx, body)
 	if err != nil {
 		return Answer{Usage: failedUsage(data)}, err
 	}
@@ -113,7 +122,7 @@ func (f Figure) Read(ctx context.Context) (Answer, error) {
 		return result, errResponse
 	}
 	answer = strings.Trim(answer, " ")
-	if !f.client.ValidFigureAnswer(answer) {
+	if !c.validSingleAnswer(answer) {
 		return result, errResponse
 	}
 	result.Answer = answer

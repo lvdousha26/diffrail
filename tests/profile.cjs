@@ -12,10 +12,14 @@ function fixture(dir) {
 
 const reply = items => items.map(({ id }) => ({ ids: [id], title: 'Change ' + id, impact: 'Runs the action.' }));
 
+const opening = new WeakMap();
+function watchProfile(page) {
+  opening.set(page, page.waitForResponse('**/api/ai/profile'));
+}
+
 async function settings(page, mock, action = 'read') {
-  if (action === 'read') await page.locator('#files .file').first().waitFor();
-  const selector = action === 'read' ? '#ai-toggle' : '#ai-' + action + '-profile';
-  const [response] = await Promise.all([page.waitForResponse('**/api/ai/profile'), page.click(selector)]);
+  const response = action === 'read' ? await opening.get(page) :
+    (await Promise.all([page.waitForResponse('**/api/ai/profile'), page.click('#ai-' + action + '-profile')]))[0];
   assert.equal(response.request().postDataJSON().action, action);
   assert.equal(response.status(), 200);
   const info = await response.json();
@@ -74,6 +78,7 @@ async function restore(page, file, mock) {
   await page.locator('#ai-notice').waitFor();
   mock.count(0);
 
+  watchProfile(page);
   await page.reload();
   const reloaded = await settings(page, mock);
   assert.equal(reloaded.savedId, updated.savedId);
@@ -115,10 +120,12 @@ async function onceOnly(page, file, mock) {
   await page.locator('.topic').first().waitFor();
   mock.count(3);
   assert.ok(!fs.existsSync(file));
+  watchProfile(page);
   await page.reload();
   assert.ok(!(await settings(page, mock)).savedId);
   mock.count(3);
 }
 
 test('save and restore encrypted settings across viewer restarts, remove or use once',
-  { skip: process.platform !== 'win32' }, () => runModelBrowser(fixture, reply, [save, restore, onceOnly]));
+  { skip: process.platform !== 'win32' }, () =>
+    runModelBrowser(fixture, reply, [save, restore, onceOnly], { beforeOpen: watchProfile }));

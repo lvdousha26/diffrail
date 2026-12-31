@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { runModelBrowser } = require('./harness.cjs');
+const { changeLanguage, runModelBrowser } = require('./harness.cjs');
 
 const sections = [
   ['1 Introduction', 'We expect faster decoding and higher accuracy. See Figure 1.'],
@@ -74,10 +74,11 @@ function reply(items, n, system) {
 
 async function summarize(page, mock, mode) {
   await page.locator('#patch .read-line').first().waitFor();
-  await page.click('#ai-toggle');
-  assert.ok(!await page.isChecked('#ai-paper'));
-  await page.check('#ai-paper');
-  await page.click('#ai-' + mode);
+  if (page.viewportSize().width <= 880) await page.click('#ai-toggle');
+  await page.locator('#ai-paper').waitFor();
+  assert.ok(await page.isChecked('#ai-paper'), 'the document structure should enable paper mode');
+  mock.count(0);
+  await page.click(mode === 'quick' ? '#ai-demand' : '#ai-' + mode);
   await mock.configure();
   const [start] = await Promise.all([page.waitForRequest('**/api/ai/start'), page.click('#ai-generate')]);
   assert.equal(start.postDataJSON().paper, true);
@@ -114,6 +115,58 @@ function available(tool) {
 }
 
 const options = { git: false, args: (_, file) => [file], cacheHome: true };
+test('manual correction survives reopening the panel, changing method and switching language', () =>
+  runModelBrowser(paperMarkdown, (...args) => reply(...args).map(({ links, ...group }) => group), async (page, _, mock) => {
+    const paper = page.locator('#ai-paper');
+    await paper.waitFor();
+    assert.ok(await paper.isChecked());
+    await paper.uncheck();
+    await page.click('#ai-smart');
+    await page.click('#ai-close');
+    await page.click('#ai-toggle');
+    assert.ok(!await paper.isChecked());
+    await changeLanguage(page, 'zh');
+    await paper.waitFor();
+    assert.ok(!await paper.isChecked());
+    mock.count(0);
+    await mock.configure();
+    await page.click('#ai-demand');
+    const [request] = await Promise.all([page.waitForRequest('**/api/ai/start'), page.click('#ai-generate')]);
+    assert.equal(request.postDataJSON().paper, false);
+    await page.locator('.topic').first().waitFor();
+    mock.count(1);
+    assert.doesNotMatch(mock.calls[0].system, /"links"/);
+  }, options));
+
+test('restoring cached claims respects a manual switch to ordinary reading',
+  { skip: process.platform !== 'win32' }, () =>
+    runModelBrowser(paperMarkdown, reply, async (page, _, mock) => {
+      await page.locator('#ai-save-profile').waitFor();
+      await mock.configure();
+      await page.click('#ai-save-profile');
+      await page.locator('#ai-key[placeholder="Saved"]').waitFor();
+      await page.check('#ai-persist');
+      await page.click('#ai-demand');
+      await page.click('#ai-generate');
+      await page.locator('.paper-toggle').first().waitFor();
+      mock.count(1);
+
+      const reload = async expected => {
+        const [response] = await Promise.all([page.waitForResponse('**/api/ai/restore'), page.reload()]);
+        assert.equal(response.request().postDataJSON().paper, expected);
+        assert.equal((await response.json()).cached, expected);
+        mock.count(1);
+      };
+      await reload(true);
+      await page.locator('.paper-toggle').first().waitFor();
+      await page.click('#ai-config');
+      await page.uncheck('#ai-paper');
+      await reload(false);
+      await page.locator('#ai-setup:not([aria-busy])').waitFor();
+      assert.ok(!await page.isChecked('#ai-paper'));
+      assert.equal(await page.locator('.topic').count(), 0);
+    }, options));
+
 const hasPDF = available('pdftotext') && (available('pdftocairo') || available('pdftoppm'));
 test('paper links open original PDF pages, preview locally and send only the confirmed chart crop',
   { skip: !hasPDF && 'Requires pdftotext and a Poppler page renderer' }, () =>
@@ -206,7 +259,6 @@ test('paper links open original PDF pages, preview locally and send only the con
 for (const mode of ['quick', 'full']) {
   test(mode + ' paper references remain readable on narrow screens without PDF controls', () =>
     runModelBrowser(paperMarkdown, reply, async (page, _, mock) => {
-      await page.setViewportSize({ width: 390, height: 844 });
       const topic = await summarize(page, mock, mode);
       assert.equal(await page.isVisible('#pdf-open'), false);
       assert.equal(await topic.locator('.paper-pdf').count(), 0);
@@ -214,5 +266,5 @@ for (const mode of ['quick', 'full']) {
       await topic.locator('.paper-link[data-role="evidence"] .paper-source').first().click();
       await page.locator('#ai-lines .pointed').filter({ hasText: /3 Results|Accuracy rises/ }).waitFor();
       mock.count(1);
-    }, { ...options, locale: 'zh-CN' }));
+    }, { ...options, locale: 'zh-CN', viewport: { width: 390, height: 844 } }));
 }

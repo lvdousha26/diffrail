@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { runBrowser, runModelBrowser } = require('./harness.cjs');
+const { changeLanguage, runBrowser, runModelBrowser } = require('./harness.cjs');
 
 function fixture(dir, git) {
   const write = (file, value) => fs.writeFileSync(path.join(dir, file), value + '\n');
@@ -46,8 +46,7 @@ async function review(page, { write, git, commit }) {
   await changeMode('all');
   assert.ok(await notice.isHidden(), 'comparison switch replayed a notice');
 
-  await click('#settings');
-  await refresh('all', () => page.locator('#lang').selectOption('zh'));
+  await changeLanguage(page, 'zh');
   await page.locator('#patch .ink').filter({ hasText: 'working' }).waitFor();
   assert.ok(await notice.isHidden(), 'new tab state replayed a notice');
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -62,7 +61,6 @@ async function review(page, { write, git, commit }) {
   await click('#commits button');
 
   // An external commit must not replace an open editor or discard the summary panel.
-  await click('#ai-toggle');
   await page.locator('#summary').waitFor();
   await click('#edit');
   await page.locator('#editor').waitFor();
@@ -92,7 +90,7 @@ async function resume(page, { commit }, mock) {
   const text = page.locator('#text');
   await page.locator('#files .file').filter({ hasText: 'partial.js' }).click();
   await click('#live[aria-pressed="true"]');
-  await click('#ai-toggle');
+  await click('#ai-demand');
   await page.locator('#ai-base').fill(mock.endpoint);
   await page.locator('#ai-model').fill('local-mock');
   await page.locator('#ai-key').fill(mock.key);

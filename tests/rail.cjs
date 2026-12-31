@@ -80,7 +80,7 @@ async function review(page, _, mock) {
   await selected(1201);
   await page.setViewportSize({ width: 1500, height: 520 });
   mock.count(0);
-  await page.locator('#ai-toggle').click();
+  await page.locator('#ai-demand').click();
   await mock.configure();
   await page.locator('#ai-all').click();
   await page.locator('#ai-generate').click();

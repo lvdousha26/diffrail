@@ -35,8 +35,7 @@ function scenario(name, method, check) {
     await page.clock.install();
     const debounce = () => page.clock.fastForward(3200);
     await page.locator('#files .file').filter({ hasText: 'state.js' }).click();
-    await click('#ai-toggle');
-    await click('#ai-' + method);
+    await click(method === 'quick' ? '#ai-demand' : '#ai-' + method);
     await click('#ai-current');
     await mock.configure();
     await check({ page, mock, click, auto, budget, changes, topic, optIn, change, debounce });

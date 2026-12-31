@@ -100,6 +100,29 @@ func TestOpenSectionBoundaries(t *testing.T) {
 	}
 }
 
+func TestPaperHintOnlyForStandaloneText(t *testing.T) {
+	const article = "## 摘要\n我们比较两种索引。\n## 研究方法\n分组对照。\n## 实验结果\n平均延迟下降。\n## 参考文献\n[1] Example"
+	doc := textInput("notes.md", article)
+	project := Input{Name: "notes", Folder: true, Files: doc.Files}
+	for _, tc := range []struct {
+		name string
+		in   []Input
+		want bool
+	}{
+		{"paper", []Input{doc}, true},
+		{"fenced example", []Input{textInput("paper.md", "# Template\n~~~~md\n~~~\n"+article+"\n~~~~")}, false},
+		{"project", []Input{project}, false},
+		{"comparison", []Input{textInput("draft.md", "old"), doc}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, snapshot := openInputs(t, tc.in...)
+			if snapshot.Paper != tc.want {
+				t.Fatalf("paper suggestion = %v, want %v", snapshot.Paper, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenPDFPages(t *testing.T) {
 	pdf := testdocs.PDF("First", "Third")
 	repo, err := Open(t.Context(), textInput("paper.PDF", string(pdf)))
@@ -110,7 +133,7 @@ func TestOpenPDFPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, err := repo.Scan(t.Context(), "all")
-	if err != nil || len(s.Files) != 1 {
+	if err != nil || len(s.Files) != 1 || s.Paper {
 		t.Fatalf("PDF: %+v, %v", s, err)
 	}
 	blocks := readBlocks(t, repo, s.Files[0])

@@ -28,6 +28,8 @@ import (
 //go:embed web
 var assets embed.FS
 
+const apiTimeout = 55 * time.Second
+
 type app struct {
 	repo     *review.Repo
 	readOnly bool
@@ -49,6 +51,7 @@ type view struct {
 	branch string
 	head   string
 	notice commitNotice
+	warm   *warmSnapshot
 }
 
 // Keep the transition with the snapshot. A tab displays it only if it
@@ -92,8 +95,6 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	if repo.Kind == "" {
 		a.views["staged"], a.views["unstaged"] = &view{}, &view{}
 	}
-	mux.HandleFunc("GET /{$}", asset)
-	mux.HandleFunc("GET /{asset}", asset)
 	mux.HandleFunc("GET /api/files", a.files)
 	mux.HandleFunc("POST /api/patch", a.file)
 	mux.HandleFunc("POST /api/lines", a.file)
@@ -102,11 +103,13 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	mux.HandleFunc("POST /api/save", a.file)
 	mux.HandleFunc("POST /api/ai/profile", modelProfile)
 	mux.HandleFunc("POST /api/ai/start", a.startSummary)
+	mux.HandleFunc("POST /api/ai/restore", a.restoreTopics)
 	mux.HandleFunc("POST /api/ai/plan", a.summary)
 	mux.HandleFunc("POST /api/ai/step", a.summary)
 	mux.HandleFunc("POST /api/ai/summarize", a.summary)
 	mux.HandleFunc("POST /api/ai/source", a.summary)
 	mux.HandleFunc("POST /api/ai/ask", a.ask)
+	mux.HandleFunc("POST /api/ai/explain", a.explain)
 	mux.HandleFunc("POST /api/ai/figure", a.readFigure)
 	mux.HandleFunc("POST /api/ai/risks", a.risks)
 	mux.HandleFunc("POST /api/ai/forget", a.summary)
@@ -114,8 +117,12 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	return a
 }
 
-func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handler {
-	sources := newSources(newApp(repo, readOnly))
+// Assets can load while a desktop instance is opening its first source.
+// The same host, origin and session checks guard both startup and reloads.
+func localHandler(host, token string, api http.Handler) http.Handler {
+	static := http.NewServeMux()
+	static.HandleFunc("GET /{$}", asset)
+	static.HandleFunc("GET /{asset}", asset)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -127,16 +134,18 @@ func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handl
 			fail(w, http.StatusForbidden, "unexpected host or origin")
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			got := r.Header.Get("Authorization")
-			if subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+token)) != 1 {
-				fail(w, http.StatusUnauthorized, "open the full link printed by Diffrail")
-				return
-			}
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			static.ServeHTTP(w, r)
+			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
+		got := r.Header.Get("Authorization")
+		if subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+token)) != 1 {
+			fail(w, http.StatusUnauthorized, "open the full link printed by Diffrail")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), apiTimeout)
 		defer cancel()
-		sources.ServeHTTP(w, r.WithContext(ctx))
+		api.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -164,13 +173,18 @@ func asset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) files(w http.ResponseWriter, r *http.Request) {
-	mode := r.URL.Query().Get("mode")
+	query := r.URL.Query()
+	mode := query.Get("mode")
 	v := a.views[mode]
 	if v == nil {
 		fail(w, http.StatusBadRequest, "invalid comparison")
 		return
 	}
-	tag, body, err := v.refresh(r.Context(), a, mode, r.URL.Query().Get("force") == "1")
+	load := v.refresh
+	if mode == "all" && query.Get("initial") == "1" {
+		load = v.initialList
+	}
+	tag, body, err := load(r.Context(), a, mode, query.Get("force") == "1")
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
@@ -187,6 +201,11 @@ func (a *app) files(w http.ResponseWriter, r *http.Request) {
 func (v *view) refresh(ctx context.Context, a *app, mode string, force bool) (string, []byte, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.warm = nil
+	return v.refreshLocked(ctx, a, mode, force)
+}
+
+func (v *view) refreshLocked(ctx context.Context, a *app, mode string, force bool) (string, []byte, error) {
 	previous := v.probe
 	if force {
 		previous = ""
@@ -286,13 +305,17 @@ func (a *app) file(w http.ResponseWriter, r *http.Request) {
 	v := a.views[q.Mode]
 	v.mu.Lock()
 	f, ok := v.files[q.Path]
+	var warm *warmSnapshot
+	if patch && v.warm != nil && v.warm.claimed {
+		warm, v.warm = v.warm, nil
+	}
 	v.mu.Unlock()
 	if !ok || q.Revision == "" || q.Revision != f.Revision {
 		fail(w, http.StatusConflict, "the change list has moved on")
 		return
 	}
 	if patch {
-		a.patch(w, r, f, q)
+		a.patch(w, r, f, q, warm)
 		return
 	}
 	if lines {
@@ -337,7 +360,7 @@ func (a *app) file(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (a *app) patch(w http.ResponseWriter, r *http.Request, f review.File, q fileRequest) {
+func (a *app) patch(w http.ResponseWriter, r *http.Request, f review.File, q fileRequest, warm *warmSnapshot) {
 	if q.Context < 0 || q.Context > 100 {
 		fail(w, http.StatusBadRequest, "invalid context count")
 		return
@@ -346,7 +369,7 @@ func (a *app) patch(w http.ResponseWriter, r *http.Request, f review.File, q fil
 		fail(w, http.StatusConflict, review.ErrStale.Error())
 		return
 	}
-	data, err := a.repo.Patch(r.Context(), q.Mode, f, q.Context)
+	data, err := warm.patch(r.Context(), a.repo, f, q)
 	switch {
 	case errors.Is(err, review.ErrStale) || q.Mode != "staged" && !a.repo.Current(f):
 		fail(w, http.StatusConflict, review.ErrStale.Error())

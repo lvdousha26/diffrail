@@ -45,9 +45,9 @@ export async function openSource(body, signal) {
   return (await res.json()).id;
 }
 
-export async function list(mode, tag, force, signal) {
+export async function list(mode, tag, force, signal, initial = false) {
   const headers = tag && !force ? { 'If-None-Match': tag } : {};
-  const res = await request('files?mode=' + mode + (force ? '&force=1' : ''), { headers, signal });
+  const res = await request('files?mode=' + mode + (force ? '&force=1' : '') + (initial ? '&initial=1' : ''), { headers, signal });
   if (res.status === 304) return null;
   return { ...await res.json(), tag: res.headers.get('ETag') };
 }
