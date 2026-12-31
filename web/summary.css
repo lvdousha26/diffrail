@@ -27,16 +27,28 @@
 #summary .switch { margin-right: 0; flex-shrink: 0 }
 #ai-scroll { overflow-y: auto; overflow-x: hidden; flex: 1; overscroll-behavior: contain }
 #ai-setup, #full-panel { padding: 20px 24px; line-height: 1.55; max-width: 580px; margin: auto }
-#ai-setup #ai-controls { border: 0; min-height: 0; margin: -8px 0 10px; padding: 0 }
+#ai-setup { container-type: inline-size; padding-block: 14px; --label: 80px }
+#ai-setup:lang(en) { --label: 98px }
+#ai-setup #ai-controls { border: 0; min-height: 0; margin: 0 0 6px; padding: 0; flex-wrap: wrap; gap: 4px }
+#ai-setup #ai-scope { color: var(--ink); font-size: 12.5px; font-weight: 600 }
 .ai-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px }
+#ai-setup .ai-field { margin-bottom: 11px; gap: 4px }
+.ai-option-row { flex-direction: row; align-items: center; flex-wrap: wrap }
+.ai-option-row b, #ai-setup #ai-scope { min-width: var(--label) }
+#ai-setup .switch { flex: 1; min-width: min(210px, 100%) }
+#ai-setup #ai-loading button { flex: 1; font-size: 13px }
+#ai-selected { margin-left: auto; padding-left: 7px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .ai-field b { font-size: 12.5px }
 .ai-field .switch button { flex: 1; height: 29px; font-size: 13px }
 #ai-method button {
   align-self: stretch; padding: 4px 5px; min-height: 29px; height: auto;
   white-space: normal; line-height: 1.2;
 }
-.ai-model-row { display: flex; gap: 12px }
-.ai-model-row label:first-child { flex: 1; min-width: 0 }
+@container (min-width: 355px) {
+  #ai-setup label.ai-field { flex-direction: row; align-items: center }
+  #ai-setup label.ai-field b { min-width: var(--label) }
+  #ai-setup label.ai-field :is(input, select) { flex: 1 }
+}
 #summary input, #ai-context {
   min-width: 0; border: 1px solid var(--border); background: var(--paper); border-radius: 6px;
   height: 35px; padding: 0 10px; font: 13px var(--mono);
@@ -48,12 +60,15 @@
 #ai-selected, .ai-note, .ai-disclosure, #ai-cost, #ai-notice { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
 .ai-note { align-items: flex-start; margin: -7px 0 15px; gap: 5px }
 .ai-note svg { width: 13px; height: 13px; margin-top: 3px }
-#ai-profile-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -7px 0 14px }
-#ai-profile-actions button { height: 28px; font-size: 12px }
+#ai-startup-option { background: var(--soft); border-radius: 8px; padding: 9px 12px; margin-bottom: 10px }
+#ai-startup-option label { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; cursor: pointer }
+#ai-startup-note { margin: 3px 0 0 21px }
+#ai-profile-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 13px }
+#ai-profile-actions button { min-height: 31px; height: auto; max-width: 100%; font-size: 12.5px; white-space: normal }
 #ai-delete-profile { margin-left: auto; padding-inline: 5px }
 #ai-delete-profile:hover { color: var(--red) }
 .ai-disclosure { margin: 0 0 14px; padding-top: 14px; border-top: 1px solid var(--edge) }
-#ai-cost { margin: -5px 0 17px }
+#ai-cost { margin: 0 0 11px }
 #ai-notice { color: var(--ink); margin: 0 0 12px }
 .ai-actions {
   gap: 10px; flex-wrap: wrap; justify-content: center; position: sticky; bottom: 0;
@@ -71,22 +86,26 @@
 #full-panel.compact { max-width: none; margin: 0; padding: 9px 22px; border-bottom: 1px solid var(--edge) }
 #full-panel.compact #full-progress { font-size: 12px; margin: 0 }
 #ai-content { padding: 0 18px 12px }
-.topic-parent { margin: 0 -18px; padding: 20px calc(18px + 3%); background: var(--rail-bg); border-bottom: 1px solid var(--edge); overflow-wrap: anywhere }
-.topics { list-style: none; margin: 0; padding: 18px 0 }
-/* Leave room in the scrollport for the active topic to grow without reflow. */
+.topic-parent { padding: 16px 3% 0; overflow-wrap: anywhere }
+.topic-parent span { color: var(--muted); margin-left: 8px }
+.topics { list-style: none; margin: 0; padding: 16px 0 }
 .topic {
-  position: relative; padding: 22px 16px 17px; margin: 0 3%;
+  position: relative; padding: 10px 18px 8px; margin: 0 3%;
   border-radius: 14px; scroll-margin-block: 18px;
 }
 .topic + .topic::before {
   content: ""; position: absolute; inset: 0 12px auto; height: 1px; background: var(--edge);
 }
-.topic.linked, .topics:not(:has(.linked)) > .topic:has(:focus-visible) {
-  z-index: 1; background: color-mix(in srgb, var(--tint) 28%, var(--paper));
-  box-shadow: 0 7px 22px light-dark(#24284921,#0007), 0 1px 5px light-dark(#24284912,#0004);
+.topic:not(.current) > :is(.impact, .topic-subtopics) { display: none }
+.topic.current {
+  z-index: 1; padding: 24px 22px 21px; margin-block: 5px;
+  background: color-mix(in srgb, var(--tint) 60%, var(--paper));
+  box-shadow: 0 4px 16px light-dark(#24284915,#0004);
   &::before, & + .topic::before { opacity: 0 }
-  & :is(b,.drill i) { color: var(--accent) }
-  & .impact { color: var(--ink) }
+  & :is(.topic-copy b,.drill i) { color: var(--accent) }
+}
+.topic.current.linked {
+  box-shadow: 0 7px 22px light-dark(#24284921,#0007), 0 1px 5px light-dark(#24284912,#0004);
   @media (prefers-reduced-motion: no-preference) {
     transform: translateY(-2px) scale(var(--zoom));
     /* Keep file names and Source under the pointer as a card grows. */
@@ -104,36 +123,62 @@
 }
 .topic .drill:hover:not(:disabled) { background: transparent }
 .topic-copy { overflow-wrap: anywhere }
-.topic-copy b, .topic-parent b { font-size: clamp(22px, 1.56vw, 27px); font-weight: 650; line-height: 1.38; letter-spacing: -.2px; text-wrap: pretty }
-.impact { display: block; font-size: clamp(17px, 1.24vw, 21px); line-height: 1.55; font-weight: 400; color: var(--muted); margin-top: 8px; text-wrap: pretty }
-.drill i { color: var(--faint); margin-top: 6px }
-.topic-meta { flex-wrap: wrap; gap: 5px 7px; font-size: 13px; color: var(--muted); min-height: 26px; margin-top: 7px }
+.topic-copy b, .topic-parent b { font-size: clamp(16px, 1.1vw, 18px); line-height: 1.35; text-wrap: pretty }
+.topic-parent b { font-size: clamp(19px, 1.35vw, 23px) }
+.topic:not(.current) .drill { color: var(--muted); padding-bottom: 1px }
+.topic:not(.current) .drill:hover { color: var(--ink) }
+.current .topic-copy b { font-size: clamp(30px, 2.3vw, 38px); line-height: 1.25; letter-spacing: -.45px; font-weight: 680 }
+.impact { display: block; font-size: clamp(19px, 1.35vw, 23px); line-height: 1.55; color: var(--ink); margin: 13px 0 4px; text-wrap: pretty; user-select: text; cursor: text; overflow-wrap: anywhere }
+.drill i { color: var(--faint); margin-top: 2px }
+.current .drill i { margin-top: 10px }
+.topic-subtopics { margin: 10px -7px 0 }
+.topic-subitem {
+  position: relative; display: block; width: 100%; height: auto; padding: 5px 8px 5px 23px;
+  font-size: clamp(16px, 1.1vw, 19px); line-height: 1.5; font-weight: 400;
+  text-align: left; white-space: normal; overflow-wrap: anywhere; user-select: text;
+}
+.topic-subitem::before {
+  content: ""; position: absolute; left: 9px; top: calc(5px + .75em - 2px);
+  width: 4px; height: 4px; border-radius: 50%; background: var(--faint);
+}
+.sub-title { color: var(--muted); font-weight: 500; user-select: text; cursor: text }
+.topic-subitem:is(:hover,:focus-visible) {
+  background: var(--tint);
+  &::before { background: var(--accent) }
+  & .sub-title { color: var(--accent) }
+}
+.topic-meta { flex-wrap: wrap; gap: 4px 9px; font-size: 13px; color: var(--muted); min-height: 26px }
 .topic-files, .topic-links { display: contents }
-.topic-file, .topic-more {
+.topic-file {
   display: block; overflow: hidden; text-overflow: ellipsis; max-width: 100%; height: 25px;
-  padding: 0 7px; background: var(--soft); border-radius: 5px; font: 12.5px var(--mono);
+  padding: 0 2px; font: 12px var(--mono); text-align: left;
 }
-.topic-more { font: 600 12px var(--sans) }
-.topic-file.file-slot { width: 17ch }
-.topic-file[aria-current=true], .topic-file:hover:not(:disabled), .topic-more:hover:not(:disabled) {
-  background: var(--tint); color: var(--accent)
+.topic-more { height: 25px; padding: 0 3px 0 0; gap: 3px; font-size: 12px }
+.topic-more svg { width: 14px; height: 14px }
+.topic-more[aria-expanded=true] svg { transform: rotate(90deg) }
+.topic-files:not(.expanded) .topic-file { max-width: calc(100% - 180px) }
+.current .topic-file[aria-current=true], .topic-more:hover:not(:disabled), .topic-file:hover:not(:disabled) { color: var(--accent) }
+.topic-files.expanded .topic-links {
+  display: grid; grid-template-columns: minmax(0,1fr); order: 1; flex-basis: 100%; min-width: 0;
+  padding: 5px 0; border-block: 1px solid var(--edge);
 }
-.topic-file[aria-current=true] { box-shadow: inset 0 0 0 1px var(--accent-edge) }
-.topic-files.expanded, .topic-files.expanded .topic-links {
-  display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; min-width: 0; gap: inherit;
+.expanded .topic-file { padding: 0 10px; height: 29px; font-size: 13px }
+.expanded .topic-file[aria-current=true] {
+  background: color-mix(in srgb, var(--accent) 8%, transparent); font-weight: 600;
 }
-.topic-pager { display: flex; align-items: center; font: 12px var(--mono) }
+.topic-pager { display: flex; order: 2; align-items: center; margin-inline: auto; font: 12px var(--mono) }
 .topic-pager .square { width: 26px; height: 26px }
-.topic-meta .stats { flex: none; font-size: 12px }
-.topic-meta .line-count { flex: none; font-variant-numeric: tabular-nums }
-.topic-meta .sample { flex: none; color: var(--muted); text-decoration: underline dotted var(--border); text-underline-offset: 3px }
+.topic-meta .line-count { overflow-wrap: anywhere; font-size: 12px; font-variant-numeric: tabular-nums }
 .source { margin-left: auto; height: 26px; font-size: 13px; padding: 0 6px; gap: 4px }
 .source:hover:not(:disabled) { color: var(--accent); background: var(--tint) }
-.source svg { width: 14px; height: 14px }
+.source svg, .ask-toggle svg { width: 16px; height: 16px }
 .ai-status, .topic-error { font-size: 12px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere }
 .ai-status { margin: 16px 0 }
 .topic-error { display: block; margin-top: 5px }
-.ai-footer { flex: none; min-height: 36px; padding: 4px 15px 4px 18px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--edge); background: var(--rail-bg); font-variant-numeric: tabular-nums }
+.ai-footer { flex: none; flex-wrap: wrap; min-height: 36px; padding: 4px 15px 4px 18px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--edge); background: var(--rail-bg); font-variant-numeric: tabular-nums }
+.ai-footer #ai-loading { background: transparent; padding: 0; border: none; margin: 0 4px }
+.ai-footer #ai-loading button { padding: 0 5px; font-size: inherit; height: 25px }
+.ai-footer #ai-loading button[aria-pressed=true] { color: var(--accent); font-weight: 600; box-shadow: none; background: transparent }
 #ai-stop { height: 26px; font-size: 12px }
 #ai-auto { display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer }
 #summary #ai-auto input { accent-color: var(--accent); margin: 0; padding: 0; height: 14px; width: 14px; cursor: pointer }
@@ -175,10 +220,9 @@
 @media (min-width: 881px) {
   #workspace:has(#summary:not([hidden])) main { container-type: inline-size }
   @container (max-width: 635px) {
-    #review span, #edit span, #hints>span:nth-child(4), .tools .divider { display: none }
+    #review span, #edit span, .tools .divider { display: none }
     #review, #edit { width: 30px; padding: 0 }
     .toolbar, .tools { gap: 3px }
-    #hints { gap: 10px }
   }
 }
 @media (max-width: 880px) {
@@ -187,9 +231,13 @@
 }
 @media (max-width: 480px) {
   #summary { width: 100%; border: 0 }
-  .topic { margin: 0; padding: 18px 11px 14px }
-  .topic-copy b, .topic-parent b { font-size: 20px }
-  .impact { font-size: 16px }
+  .topic { margin-inline: 0; padding: 9px 11px 6px }
+  .topic.current { padding: 18px 14px 15px }
+  .topic-copy b, .topic-subitem { font-size: 15px }
+  .topic-parent b { font-size: 18px }
+  .current .topic-copy b { font-size: 25px }
+  .current .drill i { margin-top: 7px }
+  .impact { font-size: 17px }
   #top { padding: 0 6px }
   #layout button { padding: 0 6px }
   #live { width: 23px }

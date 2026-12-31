@@ -64,16 +64,25 @@ function documentFile(dir) {
 test('read and summarize a Markdown file with sections, pages and linked lines', () =>
   runModelBrowser(documentFile, reply, async (page, _, mock) => {
     await reading(page);
+    assert.equal(await page.locator('#repo').textContent(), 'report.md');
     assert.ok(await page.locator('#ai-all').isHidden());
     assert.match(await page.locator('#ai-selected').textContent(), /report\.md/);
     const topics = await summarize(page, mock);
     assert.equal(await topics.count(), 2);
+    const files = topics.locator('.topic-file[data-path="report.md"]');
+    assert.equal(await files.count(), 2);
+    for (const file of [files.first(), files.last()]) {
+      assert.ok(await file.isVisible());
+      assert.match(await file.innerText(), /report\.md/);
+    }
     assert.match(await topics.first().locator('.line-count').textContent(), /\d+ 行/);
     await noHistory(page);
     await page.locator('#patch .read-line').filter({ hasText: 'Opening point' }).hover();
     await page.locator('.topic.linked').first().waitFor();
-    await topics.last().hover();
+    await files.last().click();
     await page.locator('#patch .read-line.linked').filter({ hasText: 'Evidence 214' }).waitFor();
+    assert.ok(await topics.last().locator('.impact').isVisible());
+    assert.ok(await topics.first().locator('.impact').isHidden());
     await topics.first().locator('.source').click();
     await page.locator('#ai-lines .read-line.page-break').waitFor();
     await noHistory(page);

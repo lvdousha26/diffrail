@@ -5,7 +5,7 @@ import { tr } from './summary-view.mjs';
 // Keep the complete line for local redaction. In particular, a selected
 // value by itself may have lost the "password =" that makes it sensitive.
 const areas = '#patch .ink, :is(#patch,#ai-lines) .source-text, ' +
-  ':is(.topic-copy,.topic-parent) > :is(b,.impact), .paper-note';
+  ':is(.topic-copy,.topic-parent) > b, .topic > .impact, .paper-note, .topic-subitem > .sub-title';
 
 function selection() {
   const sel = document.getSelection();
@@ -68,7 +68,7 @@ export function setupExplain(state, openSettings) {
 
   async function explain({ line, text, box, range, leading }) {
     const { active, mode, snapshot, summary, editing, loadingPatch } = state();
-    const topic = line.closest('.topic, .topic-parent');
+    const topic = line.closest('.topic-subitem, .topic, .topic-parent');
     if (request || !snapshot || editing || $('ai-setup').inert || !line.isConnected ||
         (topic ? !summary?.session || !topic.dataset.node : !active || loadingPatch)) return;
     const source = topic ? { node: topic.dataset.node } : { path: active.path, revision: active.revision };
@@ -159,7 +159,7 @@ export function setupExplain(state, openSettings) {
   document.addEventListener('selectionchange', showButton);
   // A drag inside a clickable card must not follow the link or start a drill.
   $('ai-content').addEventListener('click', e => {
-    const link = e.target.closest('.drill, .paper-source');
+    const link = e.target.closest('.drill, .paper-source, .topic-subitem');
     const sel = document.getSelection();
     if (e.detail && link && !sel.isCollapsed && link.contains(sel.anchorNode)) {
       e.preventDefault();

@@ -105,9 +105,13 @@ func (op operation) instructions(source, lang string, items []Item) string {
 	case tree:
 		minTopics, maxTopics, _ := merge.bounds(n)
 		task = fmt.Sprintf(local(
-			"TREE. 一次生成两层。groups 逐块独立概括，恰好 %d 条，每条一个 ID，只有元数据时仅描述元数据。topics 把这些摘要归纳为 %d–%d 个不同主题，每个主题引用 1–4 个原始块 ID。保留条件、分歧和不确定性。",
-			"TREE. Return both levels together. In groups summarize each block independently in exactly %d entries with one ID each. For metadata alone, describe only that metadata. In topics combine those summaries into %d–%d distinct themes with 1–4 original block IDs each. Preserve conditions, disagreements and uncertainty."), n, minTopics, maxTopics)
+			"TREE. 一次生成两层。groups 逐块简述具体行为或依据，恰好 %d 条，每条一个 ID，只有元数据时仅描述元数据。topics 按目标归纳为 %d–%d 个不同主题，每个主题引用 1–4 个原始块 ID。即使只有一个子项，也不要重复它的标题。保留条件、分歧和不确定性，不从片段推断未见内容。",
+			"TREE. Return both levels together. In groups briefly describe specific behavior or evidence for each block in exactly %d entries with one ID each. For metadata alone, describe only that metadata. In topics group by purpose into %d–%d distinct themes with 1–4 original block IDs each. Avoid repeating a child title even for one child. Keep conditions, disagreements and uncertainty. Never infer unseen details from excerpts."), n, minTopics, maxTopics)
 		example = `{"groups":[{"title":"...","impact":"...","ids":[1]}],"topics":[{"title":"...","impact":"...","ids":[1,2]}]}`
+		if n == 2 {
+			// The two required topics must each own exactly one ID.
+			example = strings.Replace(example, "[1,2]", "[1]", 1)
+		}
 	default:
 		task = fmt.Sprintf(local(
 			"把抽样片段归纳为 %d–%d 个主题，尽量少而清晰。不得从局部推断未展示的内容。",
@@ -157,8 +161,8 @@ func (op operation) instructions(source, lang string, items []Item) string {
 		}
 	}
 	rules := inputRules(lang) + fmt.Sprintf(local(
-		"每个顶层数组都必须完整覆盖整数 ID 1 到 %d，且各用一次。用自然的简体中文，title 尽量在 18 字内，impact 用一句话，尽量在 45 字内，不重复标题。只返回如下结构的 JSON 对象。",
-		"In each top-level array use every integer ID 1 through %d exactly once. Use plain English. Aim for up to 9 words in title and one sentence of up to 22 words in impact without repeating the title. Return only a JSON object shaped like this."), n)
+		"每个顶层数组都必须完整覆盖整数 ID 1 到 %d，且各用一次。用自然的简体中文，title 尽量在 14 字内，不加编号或标签。impact 只写一句新信息，尽量在 30 字内，不重复标题。只返回如下结构的 JSON 对象。",
+		"In each top-level array use every integer ID 1 through %d exactly once. Use plain English. Aim for 7 words or fewer in title, without numbers for ordering or category tags. Use one sentence of up to 15 words in impact without repeating the title. Return only a JSON object shaped like this."), n)
 	return task + "\n" + focus + "\n" + rules + "\n" + example
 }
 
@@ -299,6 +303,25 @@ func (op operation) normalizeGroups(groups []Group, n int) bool {
 // ValidPartition checks a cached quick summary without changing it.
 func ValidPartition(groups []Group, n int) bool {
 	return overview.validGroups(groups, n)
+}
+
+// ValidTree checks a cached two-level partition. The caller indexes leaves
+// directly by ID, so even a complete but reordered leaf list is invalid.
+func ValidTree(topics, leaves []Group, n int) bool {
+	return merge.validGroups(topics, n) && ValidLeaves(leaves, n)
+}
+
+// ValidLeaves also covers a short paper whose optional parent links failed.
+func ValidLeaves(leaves []Group, n int) bool {
+	if !tree.validGroups(leaves, n) {
+		return false
+	}
+	for i, leaf := range leaves {
+		if leaf.IDs[0] != i+1 {
+			return false
+		}
+	}
+	return true
 }
 
 func (op operation) validGroups(groups []Group, n int) bool {

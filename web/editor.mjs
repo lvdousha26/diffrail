@@ -134,7 +134,7 @@ export class Editor {
   }
 
   show(open) {
-    $('viewer').hidden = $('tools').hidden = $('hints').hidden = open;
+    $('viewer').hidden = $('tools').hidden = open;
     $('editor').hidden = $('editing').hidden = !open;
     $('conflict').hidden = true;
   }

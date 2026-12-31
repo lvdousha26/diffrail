@@ -59,6 +59,20 @@ test('generating a restored branch never authorizes its siblings', async () => {
   assert.equal(requests.length, 5);
 });
 
+test('a two-level request with missing paper parents never triggers a second automatic call', async () => {
+  const { tree, requests, ids } = setup(true);
+  const a = branch('a');
+  tree.twoLevels = true;
+  await requests[0].resolve({ groups: [a, branch('b')], usage: tokens });
+  tree.mode(false);
+  tree.mode(true);
+  assert.deepEqual(ids(), ['root']);
+  tree.visit(a);
+  assert.deepEqual(ids(), ['root', 'a']);
+  await requests[1].resolve({ groups: [branch('a1')] });
+  assert.deepEqual(ids(), ['root', 'a', 'a1']);
+});
+
 test('prefetch visits expandable siblings sequentially and never follows a grandchild', async () => {
   const { tree, requests, ids } = setup(true);
   const a = branch('a');

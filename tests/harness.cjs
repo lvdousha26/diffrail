@@ -168,6 +168,14 @@ async function runModelBrowser(fixture, reply, review, options) {
         await page.locator('#ai-model').fill('local-mock');
         await page.locator('#ai-key').fill(mock.key);
       };
+      mock.saveManualProfile = async () => {
+        await page.locator('#ai-save-profile').waitFor();
+        await mock.configure();
+        await page.uncheck('#ai-auto-open');
+        await page.click('#ai-save-profile');
+        await page.locator('#ai-delete-profile').waitFor();
+        assert.ok(!await page.isChecked('#ai-auto-open'));
+      };
       // Refuse any test configuration that could contact a real endpoint.
       await page.route(new URL(page.url()).origin + '/api/ai/{start,explain}', async route => {
         const { baseUrl, session } = route.request().postDataJSON();

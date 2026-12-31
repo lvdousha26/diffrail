@@ -40,10 +40,28 @@ func currentProfile(id string) bool {
 	return err == nil && p.ID == id
 }
 
+// This is a UI hint only. Recheck the saved ID and grant before sending.
+func startupEnabled() bool { return profile.HasStartup() }
+
+func startupAllowed(savedID string) bool {
+	return profile.StartupFor(savedID) && currentProfile(savedID)
+}
+
 func (m *modelSettings) restore() error {
+	return m.restoreSaved(false)
+}
+
+func (m *modelSettings) restoreStartup() error {
+	return m.restoreSaved(true)
+}
+
+func (m *modelSettings) restoreSaved(startup bool) error {
 	p, err := profile.Load()
 	if err != nil {
 		return errProfileStore
+	}
+	if startup && (p.Model != strings.TrimSpace(m.Model) || !profile.StartupFor(p.ID)) {
+		return errProfileChanged
 	}
 	return m.bind(p)
 }
@@ -65,6 +83,7 @@ type profileRequest struct {
 	modelSettings
 	Action     string `json:"action"`
 	ExpectedID string `json:"expectedId"`
+	AutoOpen   *bool  `json:"autoOpen"`
 }
 
 func modelProfile(w http.ResponseWriter, r *http.Request) {
@@ -73,8 +92,9 @@ func modelProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch q.Action {
-	case "read", "delete":
-		if q.modelSettings != (modelSettings{}) || q.Action == "read" && q.ExpectedID != "" {
+	case "read", "delete", "startup":
+		if q.modelSettings != (modelSettings{}) || q.Action == "read" && q.ExpectedID != "" ||
+			(q.Action == "startup") != (q.AutoOpen != nil) || q.Action == "startup" && q.ExpectedID == "" {
 			fail(w, http.StatusBadRequest, "invalid AI settings")
 			return
 		}
@@ -85,7 +105,7 @@ func modelProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if !profile.Supported {
 		if q.Action == "read" {
-			sendJSON(w, http.StatusOK, map[string]bool{"supported": false})
+			sendJSON(w, http.StatusOK, map[string]bool{"supported": false, "autoOpen": false})
 		} else {
 			profileFailure(w, errProfileStore)
 		}
@@ -99,6 +119,7 @@ func modelProfile(w http.ResponseWriter, r *http.Request) {
 	// Explicit allowlist: the browser never receives the saved secret.
 	sendJSON(w, http.StatusOK, map[string]any{
 		"supported": true, "savedId": p.ID, "baseUrl": p.BaseURL, "model": p.Model, "hasKey": p.Key != "",
+		"autoOpen": profile.StartupFor(p.ID),
 	})
 }
 
@@ -125,6 +146,12 @@ func (q profileRequest) apply() (profile.Profile, error) {
 	if q.ExpectedID != p.ID {
 		return empty, errProfileChanged
 	}
+	if q.Action == "startup" {
+		if profile.SetStartup(p.ID, *q.AutoOpen) != nil {
+			return empty, errProfileStore
+		}
+		return p, nil
+	}
 	if q.Action == "delete" {
 		if profile.Delete() != nil {
 			return empty, errProfileStore
@@ -144,7 +171,15 @@ func (q profileRequest) apply() (profile.Profile, error) {
 		return empty, errors.New("invalid AI settings")
 	}
 	next := profile.Profile{ID: rand.Text(), BaseURL: q.BaseURL, Model: q.Model, Key: q.Key}
+	// Authorize only this new ID. Neither an interrupted save nor an old
+	// viewer replacing the profile can transfer a previous grant.
+	wasEnabled := profile.StartupFor(p.ID)
+	if profile.SetStartup(next.ID, q.AutoOpen != nil && *q.AutoOpen) != nil {
+		return empty, errProfileStore
+	}
 	if profile.Save(next) != nil {
+		// If rollback also fails, the unmatched ID keeps startup disabled.
+		_ = profile.SetStartup(p.ID, wasEnabled)
 		return empty, errProfileStore
 	}
 	return next, nil

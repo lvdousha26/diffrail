@@ -127,14 +127,17 @@ test('explain a selection before summarizing, reuse it, cancel work and drag ins
     assert.equal(line.input.context, 'invoiceTotal();');
   }, { viewport: { width: 1540, height: 900 } }));
 
-test('a parent title selection survives completion of the default child prefetch', () =>
+test('a parent title selection survives completion of a later child prefetch', () =>
   runModelBrowser(project, reply, async (page, _, mock) => {
     const pending = Promise.withResolvers();
     let calls = 0;
     await page.route('**/api/ai/summarize', route => ++calls === 2 ? pending.resolve(route) : route.continue());
     await mock.configure();
+    await page.click('#ai-demand');
     await page.click('#ai-all');
     await page.click('#ai-generate');
+    await page.locator('.topic').first().waitFor();
+    await page.click('#ai-prefetch');
     await page.locator('.ai-status').filter({ hasText: 'Prefetching' }).waitFor();
     await selectTopic(page);
     mock.count(1);
@@ -203,10 +206,7 @@ test('a narrow viewer asks for settings once and uses a saved profile after rest
         await selectTerm(page);
         assert.ok(await page.isHidden('#summary'));
         await page.keyboard.press('Alt+e');
-        await page.locator('#ai-save-profile').waitFor();
-        await mock.configure();
-        await page.click('#ai-save-profile');
-        await page.locator('#ai-key[placeholder="Saved"]').waitFor();
+        await mock.saveManualProfile();
         mock.count(0);
       },
       async (page, _, mock) => {

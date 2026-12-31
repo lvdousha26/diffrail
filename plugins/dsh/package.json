@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-diffrail",
-  "version": "0.9.0",
+  "version": "0.9.5",
   "description": "Open a local DSH session's Git changes in Diffrail.",
   "license": "MIT",
   "private": true,

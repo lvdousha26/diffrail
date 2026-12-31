@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	Supported = true
-	filename  = "model.dpapi"
-	maxBytes  = 64 << 10
+	Supported   = true
+	filename    = "model.dpapi"
+	startupFile = "startup.dpapi"
+	maxBytes    = 64 << 10
 )
 
-// Protect all four fields together with user-scoped DPAPI. The extra input
+// Protect each record with user-scoped DPAPI. The extra input
 // identifies this record format, so unrelated DPAPI blobs cannot be loaded.
 func transform(data []byte, protect bool) ([]byte, error) {
 	if len(data) == 0 || len(data) > maxBytes {
@@ -49,7 +50,7 @@ func transform(data []byte, protect bool) ([]byte, error) {
 }
 
 // Only a regular file in our own directory may be read, replaced or removed.
-func openStore(create bool) (*os.Root, os.FileInfo, error) {
+func openStore(name string, create bool) (*os.Root, os.FileInfo, error) {
 	base, err := os.UserCacheDir()
 	if err != nil || !filepath.IsAbs(base) || len(filepath.VolumeName(base)) != 2 {
 		return nil, nil, errUnavailable
@@ -75,7 +76,7 @@ func openStore(create bool) (*os.Root, os.FileInfo, error) {
 		root.Close()
 		return nil, nil, errUnavailable
 	}
-	entry, err := root.Lstat(filename)
+	entry, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return root, nil, nil
 	}
@@ -89,35 +90,9 @@ func openStore(create bool) (*os.Root, os.FileInfo, error) {
 // Load treats absence as a fresh installation. Broken records remain
 // distinguishable so the user can deliberately remove or replace them.
 func Load() (Profile, error) {
-	root, info, err := openStore(false)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Profile{}, nil
-	}
-	if err != nil {
-		return Profile{}, errUnavailable
-	}
-	defer root.Close()
-	if info == nil {
-		return Profile{}, nil
-	}
-	if info.Size() <= 0 || info.Size() > maxBytes {
-		return Profile{}, errUnavailable
-	}
-	f, err := root.Open(filename)
-	if err != nil {
-		return Profile{}, errUnavailable
-	}
-	defer f.Close()
-	if actual, err := f.Stat(); err != nil || !os.SameFile(info, actual) {
-		return Profile{}, errUnavailable
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return Profile{}, errUnavailable
-	}
-	plain, err := transform(data, false)
-	if err != nil {
-		return Profile{}, errUnavailable
+	plain, err := readRecord(filename)
+	if err != nil || plain == nil {
+		return Profile{}, err
 	}
 	defer clear(plain)
 	var fields []string
@@ -125,6 +100,36 @@ func Load() (Profile, error) {
 		return Profile{}, errUnavailable
 	}
 	return Profile{ID: fields[0], BaseURL: fields[1], Model: fields[2], Key: fields[3]}, nil
+}
+
+func readRecord(name string) ([]byte, error) {
+	root, info, err := openStore(name, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errUnavailable
+	}
+	defer root.Close()
+	if info == nil {
+		return nil, nil
+	}
+	if info.Size() <= 0 || info.Size() > maxBytes {
+		return nil, errUnavailable
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, errUnavailable
+	}
+	defer f.Close()
+	if actual, err := f.Stat(); err != nil || !os.SameFile(info, actual) {
+		return nil, errUnavailable
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, errUnavailable
+	}
+	return transform(data, false)
 }
 
 // Save replaces the previous record only once the ciphertext has been
@@ -137,17 +142,21 @@ func Save(p Profile) error {
 	if err != nil {
 		return errUnavailable
 	}
+	return writeRecord(filename, plain)
+}
+
+func writeRecord(name string, plain []byte) error {
 	data, err := transform(plain, true)
 	clear(plain)
 	if err != nil {
 		return errUnavailable
 	}
-	root, _, err := openStore(true)
+	root, _, err := openStore(name, true)
 	if err != nil {
 		return errUnavailable
 	}
 	defer root.Close()
-	temp := filename + "." + rand.Text() + ".tmp"
+	temp := name + "." + rand.Text() + ".tmp"
 	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return errUnavailable
@@ -159,14 +168,18 @@ func Save(p Profile) error {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return errUnavailable
 	}
-	if err = root.Rename(temp, filename); err != nil {
+	if err = root.Rename(temp, name); err != nil {
 		return errUnavailable
 	}
 	return nil
 }
 
 func Delete() error {
-	root, info, err := openStore(false)
+	return errors.Join(removeRecord(startupFile), removeRecord(filename))
+}
+
+func removeRecord(name string) error {
+	root, info, err := openStore(name, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -175,9 +188,44 @@ func Delete() error {
 	}
 	defer root.Close()
 	if info != nil {
-		if err := root.Remove(filename); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return errUnavailable
 		}
 	}
 	return nil
+}
+
+// HasStartup is only a cheap hint for the narrow viewer. A stale or
+// unreadable marker is never enough to authorize a provider request.
+func HasStartup() bool {
+	root, info, err := openStore(startupFile, false)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	return info != nil && info.Size() > 0 && info.Size() <= maxBytes
+}
+
+// Keep the four-field model record compatible with older viewers. An
+// explicit grant names one opaque profile revision, never an endpoint.
+const startupPrefix = "Diffrail/autoOpen/v1:"
+
+func StartupFor(id string) bool {
+	if id == "" {
+		return false
+	}
+	b, err := readRecord(startupFile)
+	defer clear(b)
+	return err == nil && string(b) == startupPrefix+id
+}
+
+// Callers hold the cross-process profile lock across the ID check and write.
+func SetStartup(id string, enabled bool) error {
+	if !enabled {
+		return removeRecord(startupFile)
+	}
+	if id == "" {
+		return errUnavailable
+	}
+	return writeRecord(startupFile, []byte(startupPrefix+id))
 }

@@ -44,11 +44,12 @@ function paperPDF(dir) {
   return file;
 }
 
-function paperMarkdown(dir) {
+function markdown(dir, chapters) {
   const file = path.join(dir, 'study.md');
-  fs.writeFileSync(file, sections.map(([title, text]) => '## ' + title + '\n' + text).join('\n\n'));
+  fs.writeFileSync(file, chapters.map(([title, text]) => '## ' + title + '\n' + text).join('\n\n'));
   return file;
 }
+const paperMarkdown = dir => markdown(dir, sections);
 
 const evidence = 'Both metrics improve in the same trial.';
 function reply(items, n, system) {
@@ -75,8 +76,8 @@ function reply(items, n, system) {
 async function summarize(page, mock, mode) {
   await page.locator('#patch .read-line').first().waitFor();
   if (page.viewportSize().width <= 880) await page.click('#ai-toggle');
-  await page.locator('#ai-paper').waitFor();
-  assert.ok(await page.isChecked('#ai-paper'), 'the document structure should enable paper mode');
+  await page.locator('#ai-setup').waitFor();
+  assert.equal(await page.locator('#ai-paper').count(), 0);
   mock.count(0);
   await page.click(mode === 'quick' ? '#ai-demand' : '#ai-' + mode);
   await mock.configure();
@@ -115,56 +116,77 @@ function available(tool) {
 }
 
 const options = { git: false, args: (_, file) => [file], cacheHome: true };
-test('manual correction survives reopening the panel, changing method and switching language', () =>
-  runModelBrowser(paperMarkdown, (...args) => reply(...args).map(({ links, ...group }) => group), async (page, _, mock) => {
-    const paper = page.locator('#ai-paper');
-    await paper.waitFor();
-    assert.ok(await paper.isChecked());
-    await paper.uncheck();
+test('ordinary documents stay in reading mode across panel, method and language changes', () => {
+  const guide = dir => markdown(dir, [
+    ['Installation', 'Download the portable build.'],
+    ['Usage', 'Open a working directory to review the changes.'],
+  ]);
+  const outline = items => items.map(({ id, label }) => ({ title: label, impact: 'Usage guidance.', ids: [id] }));
+  return runModelBrowser(guide, outline, async (page, _, mock) => {
     await page.click('#ai-smart');
     await page.click('#ai-close');
     await page.click('#ai-toggle');
-    assert.ok(!await paper.isChecked());
     await changeLanguage(page, 'zh');
-    await paper.waitFor();
-    assert.ok(!await paper.isChecked());
+    await page.locator('#ai-setup').waitFor();
+    assert.equal(await page.locator('#ai-paper').count(), 0);
     mock.count(0);
     await mock.configure();
     await page.click('#ai-demand');
     const [request] = await Promise.all([page.waitForRequest('**/api/ai/start'), page.click('#ai-generate')]);
     assert.equal(request.postDataJSON().paper, false);
     await page.locator('.topic').first().waitFor();
+    assert.equal(await page.locator('.paper-toggle').count(), 0);
     mock.count(1);
     assert.doesNotMatch(mock.calls[0].system, /"links"/);
-  }, options));
+  }, options);
+});
 
-test('restoring cached claims respects a manual switch to ordinary reading',
+test('startup uses detected claims even if an older tab opted out of paper mode',
   { skip: process.platform !== 'win32' }, () =>
     runModelBrowser(paperMarkdown, reply, async (page, _, mock) => {
+      const { files } = await (await page.initialFiles).json();
+      await page.evaluate(rev => sessionStorage.setItem('paper-' + rev, 'no'), files[0].revision);
       await page.locator('#ai-save-profile').waitFor();
       await mock.configure();
       await page.click('#ai-save-profile');
-      await page.locator('#ai-key[placeholder="Saved"]').waitFor();
+      await page.locator('#ai-delete-profile').waitFor();
+      mock.count(0);
+      const [start] = await Promise.all([page.waitForRequest('**/api/ai/start'), page.reload()]);
+      const request = start.postDataJSON();
+      assert.ok(request.startup && request.paper && request.twoLevels);
+      await page.locator('.paper-toggle').first().waitFor();
+      await page.locator('.topic-subitem').first().waitFor();
+      assert.equal(await page.locator('#ai-paper').count(), 0);
+      mock.count(1);
+    }, { ...options, beforeOpen(page) {
+      page.initialFiles = page.waitForResponse('**/api/files?mode=all&force=1&initial=1');
+    } }));
+
+test('automatic paper detection restores claims only for the matching language',
+  { skip: process.platform !== 'win32' }, () =>
+    runModelBrowser(paperMarkdown, reply, async (page, _, mock) => {
+      await mock.saveManualProfile();
       await page.check('#ai-persist');
       await page.click('#ai-demand');
       await page.click('#ai-generate');
       await page.locator('.paper-toggle').first().waitFor();
       mock.count(1);
 
-      const reload = async expected => {
-        const [response] = await Promise.all([page.waitForResponse('**/api/ai/restore'), page.reload()]);
-        assert.equal(response.request().postDataJSON().paper, expected);
-        assert.equal((await response.json()).cached, expected);
+      const restore = async (action, lang, cached) => {
+        const [response] = await Promise.all([page.waitForResponse('**/api/ai/restore'), action()]);
+        const request = response.request().postDataJSON();
+        assert.equal(request.paper, true);
+        assert.equal(request.lang, lang);
+        assert.equal((await response.json()).cached, cached);
+        if (cached) await page.locator('.paper-toggle').first().waitFor();
+        else await page.locator('#ai-setup:not([aria-busy])').waitFor();
+        assert.equal(await page.locator('#ai-paper').count(), 0);
         mock.count(1);
       };
-      await reload(true);
-      await page.locator('.paper-toggle').first().waitFor();
-      await page.click('#ai-config');
-      await page.uncheck('#ai-paper');
-      await reload(false);
-      await page.locator('#ai-setup:not([aria-busy])').waitFor();
-      assert.ok(!await page.isChecked('#ai-paper'));
+      await restore(() => page.reload(), 'en', true);
+      await restore(() => changeLanguage(page, 'zh'), 'zh', false);
       assert.equal(await page.locator('.topic').count(), 0);
+      await restore(() => changeLanguage(page, 'en'), 'en', true);
     }, options));
 
 const hasPDF = available('pdftotext') && (available('pdftocairo') || available('pdftoppm'));

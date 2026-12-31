@@ -75,6 +75,45 @@ func TestSaveReplaceDelete(t *testing.T) {
 	}
 }
 
+func TestStartupGrant(t *testing.T) {
+	path := isolate(t)
+	marker := filepath.Join(filepath.Dir(path), startupFile)
+	p := sample()
+	if HasStartup() || StartupFor(p.ID) || SetStartup("", true) == nil {
+		t.Fatal("missing profile provided startup authorization")
+	}
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetStartup(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(marker)
+	if err != nil || bytes.Contains(raw, []byte(p.ID)) || !HasStartup() || !StartupFor(p.ID) || StartupFor("") {
+		t.Fatal("invalid protected startup marker")
+	}
+	next := sample()
+	if err := Save(next); err != nil || StartupFor(next.ID) {
+		t.Fatal("grant followed a replacement by an older viewer")
+	}
+	wrongKind, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{nil, []byte(startupPrefix + next.ID), raw[:len(raw)/2], wrongKind} {
+		if err := os.WriteFile(marker, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if StartupFor(next.ID) || StartupFor(p.ID) {
+			t.Fatal("malformed record authorized startup")
+		}
+		expect(t, next)
+	}
+	if err := Delete(); err != nil || HasStartup() {
+		t.Fatal("startup marker was not removed with the profile")
+	}
+}
+
 func TestRejectInvalidStorage(t *testing.T) {
 	path := isolate(t)
 	p := sample()

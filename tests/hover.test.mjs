@@ -2,6 +2,37 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HoverLinks, targetFor, WheelSteps } from '../web/hover.mjs';
 
+function scrollPort() {
+  return {
+    addEventListener(type, handler, options) {
+      if (type === 'click') assert.ok(options === true || options?.capture, 'record clicks before Source replaces the list');
+      this[type] = handler;
+    },
+    getBoundingClientRect: () => ({ top: 100, bottom: 600, height: 500 }),
+  };
+}
+
+function topicPane(groups) {
+  const scroll = scrollPort();
+  const rows = groups.map(() => ({
+    querySelector: () => null,
+    classList: { toggle(name, active) { this[name] = active; } },
+    getBoundingClientRect: () => ({ height: 100 }),
+    scrollIntoView() {},
+  }));
+  const calls = [];
+  const links = new HoverLinks({ querySelectorAll: () => [] }, { querySelectorAll: () => rows },
+    (target, signal) => calls.push({ target, signal }));
+  links.bindScroll(scroll);
+  links.select(groups[0].path);
+  links.render(groups);
+  const event = i => ({ target: {
+    closest: selector => selector === '.topic' ? rows[i] : null,
+    matches: selector => selector === ':focus-visible',
+  } });
+  return { links, scroll, rows, calls, event };
+}
+
 test('one step per wheel notch or trackpad gesture, including lines and pages', () => {
   const wheel = new WheelSteps();
   let timeStamp = 0;
@@ -16,10 +47,7 @@ test('one step per wheel notch or trackpad gesture, including lines and pages', 
 
 test('wheel leaves space to read a tall topic and ignores pointer movement caused by scrolling', () => {
   const calls = [];
-  const scroll = {
-    addEventListener(_, handler) { this.wheel = handler; },
-    getBoundingClientRect: () => ({ top: 100, bottom: 600, height: 500 }),
-  };
+  const scroll = scrollPort();
   let bottom = 800;
   const rows = ['one', 'two'].map(() => ({
     querySelector: () => null,
@@ -78,6 +106,63 @@ test('link topics to the active file, falling back to their representative', () 
     assert.ok(!whole.matches('context', 1));
     assert.ok(!whole.matches('gap', 0));
   }
+});
+
+test('keyboard focus cancels a pending hover and sets the next wheel step', async () => {
+  const groups = ['a.js', 'b.js', 'c.js'].map(path => ({ path }));
+  const { links, scroll, rows, calls, event } = topicPane(groups);
+  rows[0].onpointerenter({ pointerType: 'mouse' });
+  assert.equal(links.hover.node, groups[0]);
+  scroll.focusin(event(1));
+  assert.equal(links.current, groups[1]);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(links.current, groups[1]);
+  assert.ok(!calls.some(call => call.target.node === groups[0]));
+  scroll.wheel({ ...event(0), deltaY: 120, deltaX: 0, preventDefault() {} });
+  assert.equal(links.current, groups[2]);
+  assert.equal(calls.at(-1).target.node, groups[2]);
+});
+
+test('opening the file list never triggers a pending code jump', async () => {
+  const groups = [{ path: 'a' }, { path: 'b', paths: ['b', 'c'] }];
+  const { links, scroll, rows, calls } = topicPane(groups);
+  const button = { closest: selector => selector === '.topic' ? rows[1] : selector.includes('.topic-more') ? button : null };
+  rows[1].onpointerenter({ pointerType: 'mouse' });
+  scroll.click({ target: button, type: 'click', detail: 1 });
+  assert.equal(links.current, groups[1]);
+  assert.equal(links.hover, null);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(calls.length, 0);
+  assert.equal(links.path, 'a');
+});
+
+test('opening Source before a hover preview preserves the chosen topic within one file', () => {
+  const groups = ['A', 'B', 'C'].map(title => ({ title, path: 'rules.js' }));
+  const { links, scroll, rows, event } = topicPane(groups);
+  assert.equal(links.current, groups[0]);
+  // Source replaces the topic list on click, before a row bubble handler can run.
+  scroll.click(event(2));
+  links.render(null);
+  links.render(groups);
+  assert.equal(links.current, groups[2]);
+  assert.deepEqual(rows.map(row => row.classList.current), [false, false, true]);
+});
+
+test('inline children keep their own line while the parent owns wheel steps and invalidation', () => {
+  const child = { path: 'detail.js', ranges: [[[0, 0, 15, 19]]] };
+  const groups = [{ path: 'first' }, { path: 'second', groups: [child] }, { path: 'third' }];
+  const { links, scroll, rows, calls } = topicPane(groups);
+  links.enter(targetFor(child), true);
+  assert.equal(calls[0].target.line.new, 15);
+  assert.deepEqual(rows.map(r => r.classList.linked), [false, true, false]);
+  assert.deepEqual(rows.map(r => r.classList.current), [false, true, false]);
+  scroll.wheel({ target: { closest: () => null }, deltaY: 120, deltaX: 0, preventDefault() {} });
+  assert.equal(calls[1].target.path, 'third');
+  links.enter(targetFor(child), true);
+  groups[1].outdated = true;
+  links.render(groups);
+  assert.ok(calls[2].signal.aborted);
+  assert.equal(links.hover, null);
 });
 
 test('check each side of disjoint, one-sided and continued changes separately', () => {

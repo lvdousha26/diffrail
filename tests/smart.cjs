@@ -85,6 +85,9 @@ async function direct(page, _, mock) {
   assert.match(await page.locator('#full-progress').textContent(), /16 blocks included.*Expanding new topics may cost extra/);
   mock.count(restart ? 2 : 1);
   checkLines(mock.calls[0].items, rows);
+  assert.equal(await overview.locator('.topic-file').count(), 1);
+  await overview.locator('.topic-more').click();
+  assert.equal(await overview.locator('.topic-file').count(), rows.length / 2);
   await overview.locator('.topic-file[data-path="' + file(2) + '"]').click();
   await page.locator('#patch .pointed').filter({ hasText: 'renderRow(2,' }).waitFor();
   await overview.locator('.source').click();

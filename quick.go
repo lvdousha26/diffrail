@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"slices"
 	"sync"
 
 	"github.com/lvdousha26/diffrail/internal/outline"
@@ -49,13 +51,53 @@ func (s *summarySession) quickPlan(ctx context.Context, repo *review.Repo, scope
 	return quickInput{plan, items, [32]byte(key.Sum(nil))}, nil
 }
 
-func (s *summarySession) quickResult(ctx context.Context, input quickInput, cacheOnly bool) (provider.Result, bool, error) {
-	if cached := s.partition(input.hash, len(input.items), provider.ValidPartition); cached != nil || cacheOnly {
-		return provider.Result{Groups: cached}, cached != nil, nil
+var errStartupDisabled = errors.New("automatic review disabled")
+
+// Store the n sorted leaves followed by their parents in one atomic entry.
+// The separate key keeps old one-level partitions readable and prevents
+// loading half of a review after eviction, interruption or corruption.
+func (s *summarySession) quickResult(ctx context.Context, node *summaryNode, input quickInput, cacheOnly bool) (provider.Result, bool, error) {
+	n := len(input.items)
+	two := node == s.root && s.twoLevels && n > 1
+	key := input.hash
+	valid := provider.ValidPartition
+	summarize := s.client.Summarize
+	if two {
+		key = sha256.Sum256(append([]byte("quick-tree/v1:"), key[:]...))
+		valid = func(groups []provider.Group, n int) bool {
+			if len(groups) == n && s.paper && n <= 4 {
+				// A short paper can return its verified leaves alone.
+				return provider.ValidLeaves(groups, n)
+			}
+			return len(groups) > n && provider.ValidTree(groups[n:], groups[:n], n)
+		}
+		summarize = s.client.SummarizeTree
 	}
-	result, err := s.client.Summarize(ctx, s.lang, input.items)
+	if cached := s.partition(key, n, valid); cached != nil {
+		result := provider.Result{Groups: cached}
+		if two {
+			result.Groups, result.Topics = cached[:n], cached[n:]
+		}
+		return result, true, nil
+	}
+	if cacheOnly {
+		return provider.Result{}, false, nil
+	}
+	// Only the owner of the root's busy flag can make its first paid call.
+	// Recheck after sampling: another viewer may have disabled startup.
+	if node == s.root && s.startup {
+		if !startupAllowed(s.savedID) {
+			return provider.Result{}, false, errStartupDisabled
+		}
+		s.startup = false
+	}
+	result, err := summarize(ctx, s.lang, input.items)
 	if err == nil {
-		s.savePartition(ctx, input.hash, result.Groups)
+		groups := result.Groups
+		if len(result.Topics) != 0 {
+			groups = slices.Concat(groups, result.Topics)
+		}
+		s.savePartition(ctx, key, groups)
 	}
 	return result, false, err
 }
@@ -69,7 +111,7 @@ func (s *summarySession) partition(hash [32]byte, size int, valid func([]provide
 		return cached
 	}
 	diskKey := hex.EncodeToString(hash[:])
-	if b := s.disk.load(diskKey, 32<<10); b != nil {
+	if b := s.disk.load(diskKey, 128<<10); b != nil {
 		if readJSON(bytes.NewReader(b), &cached) == nil && valid(cached, size) {
 			m.put(hash, cached)
 			return cached

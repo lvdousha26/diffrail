@@ -41,7 +41,7 @@ async function delayPatch(page, name, open) {
 }
 
 async function review(page, edit, mock) {
-  await page.setViewportSize({ width: 1440, height: 560 });
+  await page.setViewportSize({ width: 1440, height: 480 });
   const click = selector => page.locator(selector).click();
   await click('#live[aria-pressed="true"]');
   await page.locator('#files .file').first().waitFor();
@@ -52,7 +52,13 @@ async function review(page, edit, mock) {
   const topics = page.locator('.topic');
   const file = name => page.locator('.topic-file[data-path="' + name + '"]');
   const linked = page.locator('.topic.linked');
+  const current = page.locator('.topic.current');
   const scroll = page.locator('#ai-scroll');
+  const selectFromRail = async name => {
+    await click('#files .file[title$="' + name + '"]');
+    await file(name).waitFor();
+    assert.equal(await file(name).getAttribute('aria-current'), 'true');
+  };
   const selected = async name => {
     await page.locator('#patch .pointed').filter({ hasText: name }).waitFor();
     assert.equal(await page.locator('.toolbar .path').textContent(), name);
@@ -62,6 +68,25 @@ async function review(page, edit, mock) {
     mock.count(1);
   };
   await topics.nth(3).waitFor();
+  assert.equal(await current.count(), 1);
+  assert.equal(await page.locator('.topic .impact:visible').count(), 1);
+  const clients = topics.first();
+  const toggleClients = clients.locator('.topic-more');
+  assert.equal(await toggleClients.getAttribute('aria-expanded'), 'false');
+  assert.match(await toggleClients.textContent(), /2 files/);
+  assert.equal(await clients.locator('.topic-file').count(), 1);
+  assert.ok(await file(files[2]).isVisible(), 'a collapsed topic keeps a direct link');
+  const secondFile = file(files[2]);
+  await secondFile.hover();
+  await page.waitForTimeout(270); // Longer than the preview delay.
+  assert.ok(await secondFile.evaluate(el => el.matches(':hover')), 'the link moved away before the click');
+  await secondFile.click();
+  await selected(files[2]);
+  assert.equal(await current.locator('.topic-copy b').textContent(), 'Expire cache');
+  await toggleClients.press('Enter');
+  assert.equal(await toggleClients.getAttribute('aria-expanded'), 'true');
+  assert.equal(await clients.locator('.topic-file').count(), 2);
+  assert.ok(await clients.locator('.topic-pager').isHidden());
   for (const name of files.slice(0, 2)) {
     assert.equal(await file(name).getAttribute('title'), name);
     assert.ok((await file(name).textContent()).includes(name.split('/')[1]), 'same basename needs a visible qualifier');
@@ -76,6 +101,15 @@ async function review(page, edit, mock) {
   await selected(files[1]);
   await file(files[0]).press('Enter');
   await selected(files[0]);
+  await toggleClients.click();
+  assert.equal(await toggleClients.getAttribute('aria-expanded'), 'false');
+  assert.equal(await clients.locator('.topic-file').count(), 1);
+  await selected(files[0]);
+  for (const name of [files[1], files[0]]) {
+    await selectFromRail(name);
+    assert.equal(await toggleClients.getAttribute('aria-expanded'), 'false');
+    assert.equal(await clients.locator('.topic-file').textContent(), name, 'disambiguate index.ts in the preview');
+  }
 
   // One detent advances exactly one topic even if scrolling to reveal it
   // puts a different card underneath the pointer.
@@ -86,6 +120,9 @@ async function review(page, edit, mock) {
     await linked.filter({ hasText: title }).waitFor();
     await selected(name);
     assert.equal(await linked.count(), 1);
+    assert.equal(await current.locator('.topic-copy b').textContent(), title);
+    assert.ok(await current.locator('.impact').isVisible());
+    assert.equal(await page.locator('.topic:not(.current) .impact:visible').count(), 0);
   };
   await step(120, files[2], 'Expire cache');
   const raised = await scroll.evaluate(async el => {
@@ -113,6 +150,9 @@ async function review(page, edit, mock) {
   await selected(files[2]);
 
   // A wheel over the diff or the original text still scrolls long code.
+  await page.locator('#settings').hover();
+  await linked.waitFor({ state: 'hidden' });
+  assert.equal(await current.locator('.topic-copy b').textContent(), 'Expire cache');
   await page.locator('#patch').hover();
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.getElementById('patch').scrollTop > 0);
@@ -127,16 +167,33 @@ async function review(page, edit, mock) {
   // A large group stays compact yet offers a route to every associated file.
   const rules = topics.nth(3);
   const more = rules.locator('.topic-more');
+  const links = rules.locator('.topic-file');
   assert.equal(await more.getAttribute('aria-expanded'), 'false');
-  assert.ok(await rules.locator('.topic-file').count() <= 3);
+  assert.match(await more.textContent(), /18 files/);
+  assert.equal(await links.count(), 1);
   await more.click();
   assert.equal(await more.getAttribute('aria-expanded'), 'true');
+  assert.equal(await links.count(), 9);
+  for (const [name, boundary] of [[files.at(-1), 'next'], [files[6], 'prev']]) {
+    await selectFromRail(name);
+    assert.equal(await more.getAttribute('aria-expanded'), 'true');
+    assert.equal(await links.count(), 9);
+    assert.ok(await rules.locator('.topic-' + boundary).isDisabled(), 'follow rail selection across pages');
+  }
   await rules.locator('.topic-next').click();
+  assert.equal(await links.count(), 9);
   await file(files.at(-1)).click();
   await selected(files.at(-1));
   await rules.locator('.source').click();
   await page.locator('.source-path').filter({ hasText: files.at(-1) }).waitFor();
   await click('#ai-back');
+  await selected(files.at(-1));
+  await more.click();
+  assert.equal(await links.count(), 1);
+  await selected(files.at(-1));
+  await more.click();
+  assert.equal(await links.count(), 9);
+  assert.ok(await rules.locator('.topic-next').isDisabled(), 'reopen on the selected file’s page');
   await selected(files.at(-1));
   await rules.locator('.topic-prev').click();
   await file(files[6]).click();
@@ -145,25 +202,30 @@ async function review(page, edit, mock) {
   assert.equal(await more.getAttribute('aria-expanded'), 'false');
   const hidden = files[9];
   assert.equal(await file(hidden).count(), 0);
-  await click('#files .file[title$="' + hidden + '"]');
-  await file(hidden).waitFor();
-  assert.equal(await file(hidden).getAttribute('aria-current'), 'true');
+  await selectFromRail(hidden);
   assert.equal(await more.getAttribute('aria-expanded'), 'false');
-  assert.ok(await rules.locator('.topic-file').count() <= 3);
+  assert.equal(await links.count(), 1);
+  assert.equal(await links.getAttribute('title'), hidden);
+  assert.ok((await links.getAttribute('aria-label')).includes(hidden));
   mock.count(1);
 
   // On narrow screens the panel covers the diff. Open that exact file in
   // the Source view and come back to the same level in either color scheme.
   await page.setViewportSize({ width: 390, height: 844 });
-  await more.click();
-  await rules.locator('.topic-next').click();
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
-    const name = colorScheme === 'light' ? files[1] : files.at(-1);
+    const light = colorScheme === 'light';
+    const name = light ? files[1] : files.at(-1);
+    const toggle = light ? toggleClients : more;
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await (light ? more : toggleClients).getAttribute('aria-expanded'), 'false');
+    if (!light) await rules.locator('.topic-next').click();
     await file(name).click();
     await page.locator('.source-path').filter({ hasText: name }).waitFor();
     await click('#ai-back');
     await selected(name);
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
     const inside = await scroll.evaluate(async el => {
       await Promise.all(el.getAnimations({ subtree: true }).map(anim => anim.finished));
       const panel = el.getBoundingClientRect();

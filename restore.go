@@ -33,6 +33,7 @@ type reviewHint struct {
 	path                string
 	Snapshot            string
 	Full, Paper, Direct bool
+	TwoLevels           bool
 	ContextTokens       int
 	Updated             int64
 }
@@ -58,7 +59,8 @@ func (s *summarySession) rememberReview(ctx context.Context) {
 		return
 	}
 	hint := reviewHint{Updated: time.Now().UnixNano(), Snapshot: viewFingerprint(s.root.scope),
-		Full: s.fullReview, Paper: s.paper, Direct: s.direct != nil, ContextTokens: s.contextTokens}
+		Full: s.fullReview, Paper: s.paper, Direct: s.direct != nil, ContextTokens: s.contextTokens,
+		TwoLevels: s.twoLevels && !s.fullReview}
 	data, _ := json.Marshal(hint)
 	cache := topicCache{owner: s.ctx, source: s.disk.source, generation: s.disk.generation}
 	cache.save(ctx, hintKey(s.providerID, s.lang, s.mode, s.path, s.paper), data)
@@ -70,6 +72,7 @@ func (s *summarySession) rememberReview(ctx context.Context) {
 type restoreRequest struct {
 	Mode, Tag, Lang, Path, BaseURL, Model, SavedID string
 	Paper                                          *bool // Absent in older viewers, where either mode may be restored.
+	TwoLevels                                      bool
 }
 
 // Restore accepts no key or model instructions. A missing cache or changed
@@ -113,7 +116,7 @@ func (a *app) restoreTopics(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		q := summaryConfig{Mode: req.Mode, Lang: req.Lang, Tag: tag, Path: opt.path, Paper: opt.Paper,
-			ContextTokens: opt.ContextTokens, Full: opt.Full, Smart: opt.ContextTokens != 0}
+			ContextTokens: opt.ContextTokens, Full: opt.Full, Smart: opt.ContextTokens != 0, TwoLevels: req.TwoLevels || opt.TwoLevels}
 		scope, skipped := summaryScope(files, q.Path)
 		if len(scope.Files) == 0 || opt.Direct && opt.Snapshot == "" && len(scope.Files) > provider.MaxSmartItems ||
 			opt.Snapshot != "" && viewFingerprint(scope) != opt.Snapshot {
@@ -220,11 +223,18 @@ func (s *summarySession) restoreRoot(ctx context.Context, repo *review.Repo, h r
 		if err != nil {
 			return nil, false
 		}
-		groups := s.partition(input.hash, len(input.items), provider.ValidPartition)
-		if groups == nil || s.indexPaper(ctx, repo) != nil {
+		result, hit, _ := s.quickResult(ctx, s.root, input, true)
+		legacy := !hit && s.twoLevels && !h.TwoLevels && len(input.items) > 1
+		if legacy {
+			result.Groups = s.partition(input.hash, len(input.items), provider.ValidPartition)
+		}
+		if result.Groups == nil || s.indexPaper(ctx, repo) != nil {
 			return nil, false
 		}
-		s.quickTopics(s.root, input.plan, groups)
+		s.quickTopics(s.root, input.plan, result)
+		if legacy {
+			return nil, s.restorePrefetched(ctx, repo)
+		}
 		return nil, true
 	}
 	var data []byte
@@ -267,7 +277,59 @@ func (s *summarySession) restoreRoot(ctx context.Context, repo *review.Repo, h r
 			}
 			s.root.groups = s.topics(s.job.Roots(), 1)
 		}
+		if s.twoLevels && !s.restoreFullChildren() {
+			return nil, false
+		}
 		p.Phase = "done"
 		return &p, len(s.root.groups) > 0
 	}
+}
+
+// Older quick reviews cached each prefetched branch independently. Only
+// take this slower path when the single-entry two-level cache is absent.
+func (s *summarySession) restorePrefetched(ctx context.Context, repo *review.Repo) bool {
+	found := false
+	for i := range s.root.groups {
+		parent := &s.root.groups[i]
+		if !parent.Expandable {
+			continue
+		}
+		node := s.nodes[parent.ID]
+		input, err := s.quickPlan(ctx, repo, node.scope)
+		if err != nil {
+			return false
+		}
+		result, hit, _ := s.quickResult(ctx, node, input, true)
+		if !hit {
+			return false
+		}
+		s.quickTopics(node, input.plan, result)
+		parent.Groups = node.groups
+		found = true
+	}
+	return found
+}
+
+// A direct review may have only a few cached branches. A miss lets the
+// viewer request one opted-in quick sample, never a new full-text review.
+func (s *summarySession) restoreFullChildren() bool {
+	for i := range s.root.groups {
+		parent := &s.root.groups[i]
+		if !parent.Expandable {
+			continue
+		}
+		node := s.nodes[parent.ID]
+		if len(node.children) != 0 {
+			node.groups = s.topics(node.children, node.depth+1)
+			node.children = nil
+		} else if len(node.evidence) != 0 {
+			groups := s.partition(directKey(node.evidence), len(node.evidence), provider.ValidSmart)
+			if groups == nil {
+				return false
+			}
+			node.groups = s.directTopics(node.evidence, groups, node.depth+1)
+		}
+		parent.Groups = node.groups
+	}
+	return true
 }

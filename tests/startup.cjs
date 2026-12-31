@@ -22,13 +22,10 @@ function reply(items, n, system) {
 }
 
 async function save(page, mock) {
-  await page.locator('#ai-save-profile').waitFor();
+  await mock.saveManualProfile();
   assert.equal(await page.getAttribute('#ai-prefetch', 'aria-pressed'), 'true');
   assert.equal(await page.isChecked('#ai-persist'), false);
   mock.count(0);
-  await mock.configure();
-  await page.click('#ai-save-profile');
-  await page.locator('#ai-key[placeholder="Saved"]').waitFor();
   await page.check('#ai-persist');
 }
 
@@ -36,12 +33,16 @@ function watch(page) {
   page.restore = page.waitForResponse('**/api/ai/restore');
 }
 
-test('desktop opens topics, prefetches one level only after generation and restores without spending', windows, () => {
+test('an on-demand review can prefetch later and restore its cached branches without spending', windows, () => {
   let stage = 0;
   return runModelBrowser(fixture, reply, [
     async (page, dir, mock) => {
       await save(page, mock);
+      await page.click('#ai-demand');
       await page.click('#ai-generate');
+      await page.locator('.topic').first().waitFor();
+      mock.count(1);
+      await page.click('#ai-prefetch');
       await page.locator('#ai-usage').filter({ hasText: '372 tokens' }).waitFor();
       await page.locator('#ai-stop').waitFor({ state: 'hidden' });
       mock.count(3);

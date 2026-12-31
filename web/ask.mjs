@@ -1,5 +1,5 @@
 import { post } from './api.mjs';
-import { element, language, t } from './ui.mjs';
+import { element, icon, language, t } from './ui.mjs';
 import { tr } from './summary-view.mjs';
 
 const limit = 500;
@@ -47,8 +47,10 @@ export class TopicQuestions {
       const row = list.children[i];
       const source = row.querySelector('.topic-meta .source');
       const actions = element('span', 'ask-actions');
-      const toggle = element('button', 'ask-toggle', tr('追问', 'Ask'));
-      toggle.title = tr('就这个主题追问 AI', 'Ask AI about this topic');
+      const toggle = element('button', 'ask-toggle');
+      toggle.append(icon('explain'));
+      toggle.title = tr('追问', 'Ask about this topic');
+      toggle.setAttribute('aria-label', toggle.title);
       toggle.dataset.node = node.id;
       toggle.setAttribute('aria-expanded', false);
       source.before(actions);

@@ -40,6 +40,13 @@ $('ai-settings').onclick = () => {
   $('options').hidePopover();
   openPanel('settings');
 };
+$('options').addEventListener('toggle', async event => {
+  if (event.newState !== 'open' || snapshot?.kind !== 'welcome') return;
+  try {
+    const { welcomeSettings } = await import('./profile.mjs');
+    await welcomeSettings();
+  } catch (e) { toast(e.message); }
+});
 
 function cancelOpening() {
   opening = null;
@@ -60,7 +67,7 @@ async function openPanel(action) {
       tr('侧栏加载失败，请重试。', 'Could not load the panel. Try again.') :
       tr('侧栏仍无法加载，请刷新页面。', 'Could not load the panel. Reload this page.'));
     if (editor.busy || editor.active || $('source-dialog').open ||
-        action === 'startup' && (overlay.matches || !active)) return;
+        action === 'startup' && (!active || overlay.matches && !snapshot?.startup)) return;
     if ((action === 'file' || action === 'source') && active !== ticket.file) return;
     const [{ Summary }, { HoverLinks }] = modules;
     summary = new Summary(() => ({ mode, snapshot, active }), locate, () => rail.fit(), paths => rail.related(paths), () => refresh(true));
@@ -141,7 +148,7 @@ function openReference(node, ref) {
     return summary.source(ref.documentSource ? null : node, ref.file, ref.page, null, ref);
   }
   const { path, file, page, old, new: added } = ref;
-  links.enter({ node, path, file, page, line: ref,
+  links.enter({ node, path, file, page, line: old || added ? ref : undefined,
     matches: (kind, n) => !!n && (kind === 'del' ? n === old : n >= added && n <= (ref.end || added)) }, true);
 }
 
@@ -200,7 +207,7 @@ async function refresh(force, retryPatch = true, initial = false) {
   loadingList = request;
   if (force) $('refresh').classList.add('busy');
   try {
-    const next = await list(mode, snapshot?.tag, force, request.signal, initial && mode === 'all');
+    const next = await list(mode, snapshot?.tag, force, request.signal, initial);
     if (request.signal.aborted) return;
     $('alert').hidden = true;
     if (!next) return;
@@ -219,7 +226,7 @@ async function refresh(force, retryPatch = true, initial = false) {
     showSource(next);
     summary?.update();
     patches.clear();
-    $('repo').textContent = next.kind === 'document' ? t('Document') : next.name;
+    $('repo').textContent = $('repo').title = next.name;
     $('branch').textContent = next.branch === '(detached)' ? next.head.slice(0, 7) : next.branch;
     $('read-only').hidden = !next.readOnly;
     rail.update(next, sourceID || mode);
@@ -228,7 +235,7 @@ async function refresh(force, retryPatch = true, initial = false) {
       ?? next.files[Math.min(Math.max(index, 0), next.files.length - 1)];
     if (!selected || force || loadingPatch || headChanged || previous?.revision !== selected.revision || selected.path !== previous?.path) {
       const patch = select(selected, !!selected && previous?.path === selected.path, retryPatch);
-      if (initial && selected && next.files.some(f => !f.binary) && !overlay.matches && !summary && !opening) {
+      if (initial && selected && next.files.some(f => !f.binary) && (!overlay.matches || next.startup) && !summary && !opening) {
         openPanel('startup');
       }
       await patch;
@@ -391,7 +398,7 @@ $('lang').onchange = () => {
   remember('lang', $('lang').value);
   location.reload();
 };
-$('keys').onclick = $('shortcut-help').onclick = () => $('help').showModal();
+$('keys').onclick = () => $('help').showModal();
 $('close-help').onclick = () => $('help').close();
 
 const keys = {

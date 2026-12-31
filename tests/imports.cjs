@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { runBrowser } = require('./harness.cjs');
+const { changeLanguage, runBrowser } = require('./harness.cjs');
 
 const file = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
 async function choose(page, input, slot = 'first') {
@@ -13,12 +13,15 @@ async function choose(page, input, slot = 'first') {
   ]);
   await picker.setFiles(input);
 }
-async function open(page, selector) {
-  await Promise.all([
+async function open(page, selector, paper = false) {
+  const [snapshot] = await Promise.all([
+    page.waitForResponse('**/api/files?mode=all&force=1&initial=1'),
     page.waitForEvent('domcontentloaded'),
     page.locator('#load-source').click(),
   ]);
   await page.locator(selector).first().waitFor();
+  assert.equal(!!(await snapshot.json()).paper, paper);
+  assert.equal(await page.locator('#ai-paper').count(), 0);
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await page.isVisible('#edit'), false);
   assert.equal(await page.isVisible('#live'), false);
@@ -30,7 +33,7 @@ async function back(page) {
   ]);
 }
 
-test('open a document, change language, compare versions and return to the live draft-safe worktree', () =>
+test('detect each imported document by content, compare versions and return to the live draft-safe worktree', () =>
   runBrowser(dir => fs.writeFileSync(path.join(dir, 'notes.md'), 'worktree\n'), async page => {
     await page.locator('#patch .add').first().waitFor();
     await page.click('#review');
@@ -49,21 +52,19 @@ test('open a document, change language, compare versions and return to the live 
     await page.click('#source-tabs [data-kind=file]');
     await choose(page, file('notes.md', '# Paper\n<script>not executable</script>'));
     await open(page, '#patch .read-line');
-    await page.locator('#ai-paper').waitFor();
-    assert.ok(!await page.isChecked('#ai-paper'), 'a title alone is not a paper');
-    await page.check('#ai-paper');
     assert.match(await page.innerText('#patch'), /<script>not executable<\/script>/);
     assert.equal(await page.locator('#patch script').count(), 0);
-    await page.click('#settings');
-    await page.selectOption('#lang','zh');
+    await changeLanguage(page, 'zh');
     await page.locator('html[lang=zh-CN] #patch .read-line').first().waitFor();
-    await page.locator('#ai-paper').waitFor();
-    assert.ok(await page.isChecked('#ai-paper'), 'keep a manual correction for this document');
     assert.equal(await page.textContent('#source-label'), '文档');
+    // Replacing the contents under the same name must update detection in both directions.
+    await page.click('#open-source');
+    await choose(page, file('notes.md', '## 摘要\n研究解码速度\n## 研究方法\n固定主干网络\n## 实验结果\n延迟下降'));
+    await open(page, '#patch .read-line', true);
     await page.click('#open-source');
     await choose(page, file('notes.md', '# 使用指南\n安装和启动步骤'));
-    await open(page, '#ai-paper');
-    assert.ok(!await page.isChecked('#ai-paper'), 'different content starts with its own detection');
+    await open(page, '#patch .read-line');
+    assert.match(await page.innerText('#patch'), /安装和启动步骤/);
     await page.click('#open-source');
     await page.check('#source-compare');
     await choose(page, file('原稿.tex', 'old text\r\n'));
@@ -78,7 +79,6 @@ test('open a document, change language, compare versions and return to the live 
     assert.equal(await page.isDisabled('#load-source'), true, 'invalid selection kept a stale file');
     await choose(page, file('新稿.tex', 'new text\r\n'), 'second');
     await open(page, '#patch .del');
-    assert.ok(!await page.isVisible('#ai-paper'));
     assert.match(await page.innerText('#patch'), /old text/);
     assert.match(await page.innerText('#patch'), /new text/);
     assert.match(await page.textContent('#repo'), /原稿\.tex → 新稿\.tex/);

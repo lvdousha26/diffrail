@@ -194,6 +194,11 @@ func (a *app) files(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	// This hint only controls panel layout. The saved profile and the
+	// automatic request both have to verify the actual permission.
+	if query.Get("initial") == "1" && startupEnabled() {
+		w.Header().Set("X-Diffrail-Startup", "1")
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write(body)
 }

@@ -30,6 +30,7 @@ export function targetFor(node, active) {
 }
 
 const linkedLines = '.add, .del, .read-line';
+const fileControls = '.topic-more, .topic-pager';
 
 function matchesCell(target, cell) {
   const { old, line } = cell.dataset;
@@ -59,6 +60,37 @@ export class HoverLinks {
   rows = [];
   targets = [];
   marked = [];
+  selections = new WeakMap();
+
+  get current() {
+    return this.selections.get(this.groups);
+  }
+
+  // Selection survives leaving the panel or visiting a child. A line can
+  // belong to several topics, but only one of them should show its detail.
+  activate(node) {
+    // Review risks also use enter() for navigation, outside the topic tree.
+    if (!this.groups || node?.outdated || node && !this.groups.includes(node)) return;
+    if (node) this.selections.set(this.groups, node);
+    this.rows.forEach((row, i) => {
+      const active = this.groups[i] === node;
+      row.classList.toggle('current', active);
+      if (!active) row.querySelector('.topic-files.expanded')?.dispatchEvent(new Event('collapse'));
+      if (!active && this.groups[i].paper?.open) {
+        this.groups[i].paper.open = false;
+        row.querySelector('.paper-toggle')?.setAttribute('aria-expanded', false);
+        row.querySelector('.paper-links')?.remove();
+      }
+    });
+  }
+
+  followFile() {
+    if (!this.groups) return;
+    const current = this.current;
+    const match = this.targets.find(t => !t.node.outdated && t.path === this.path);
+    if (current && !current.outdated && (!match || this.targets[this.groups.indexOf(current)]?.path === this.path)) return;
+    this.activate(match?.node || this.groups.find(node => !node.outdated));
+  }
 
   constructor(patch, content, show, related) {
     Object.assign(this, { patch, content, show, related });
@@ -73,10 +105,27 @@ export class HoverLinks {
 
   bindScroll(scroll) {
     const steps = new WheelSteps();
+    // Capture before Source or a drill button replaces the current list.
+    const choose = event => {
+      const i = this.rows.indexOf(event.target.closest('.topic'));
+      if (i < 0) return;
+      const node = this.groups[i];
+      if (this.hover && (this.visibleNode(this.hover.node) !== node || event.target.closest(fileControls))) this.clear();
+      if (this.current !== node) {
+        if (event.type === 'click' && event.detail) this.wheelPoint = { x: event.clientX, y: event.clientY };
+        this.activate(node);
+      }
+    };
+    scroll.addEventListener('click', choose, true);
+    scroll.addEventListener('focusin', event => {
+      if (event.target.matches(':focus-visible')) choose(event);
+    }, true);
     scroll.addEventListener('wheel', event => {
       if (!this.groups || this.content.inert || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
           event.target.closest('input, select, textarea, .topic-ask, #review-risks') || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const current = this.groups.indexOf(this.hover?.node);
+      // A wheel step can arrive before the 180 ms preview timer fires.
+      const hovered = this.visibleNode(this.hover?.node);
+      const current = this.groups.indexOf(this.groups.includes(hovered) ? hovered : this.current);
       const direction = Math.sign(event.deltaY);
       let next = current < 0 ? (direction > 0 ? 0 : this.rows.length - 1) : current + direction;
       while (this.groups[next]?.outdated) next += direction;
@@ -98,10 +147,13 @@ export class HoverLinks {
       const point = this.wheelPoint;
       if (!point || event.pointerType === 'touch' || event.target.closest('.topic-ask') ||
           Math.abs(point.x - event.clientX) + Math.abs(point.y - event.clientY) < 3) return;
-      this.wheelPoint = null;
       const i = this.rows.indexOf(event.target.closest('.topic'));
+      if (i >= 0 && event.target.closest('.topic-meta button')) return;
+      this.wheelPoint = null;
       if (i < 0) this.leave();
-      else if (this.hover?.node !== this.groups[i]) this.enter(this.targets[i]);
+      else if (!this.groups[i]?.outdated && (this.visibleNode(this.hover?.node) !== this.groups[i] || this.current !== this.groups[i])) {
+        this.enter(this.targets[i], false, event);
+      }
     };
     scroll.onpointerleave = () => {
       this.wheelPoint = null;
@@ -110,13 +162,21 @@ export class HoverLinks {
   }
 
   select(path) {
+    const changed = this.path !== path;
     if (this.hover?.path !== path) this.clear();
     this.path = path;
     this.index();
+    if (changed) this.followFile();
   }
 
   index() {
     this.targets = this.groups?.map(node => targetFor(node, this.path)) || [];
+  }
+
+  // An inline child owns its line target, but wheel steps and highlighting
+  // still operate on the visible parent cards.
+  visibleNode(node) {
+    return node && (this.groups?.find(group => group.groups?.includes(node)) ?? node);
   }
 
   render(groups) {
@@ -126,46 +186,63 @@ export class HoverLinks {
       this.groups = groups;
       this.index();
     }
-    if (this.hover?.node.outdated || this.jump?.node.outdated) this.clear();
+    if (this.visibleNode(this.hover?.node)?.outdated || this.visibleNode(this.jump?.node)?.outdated) this.clear();
     if (this.hover) this.related?.(this.hover.node.paths || [this.hover.path]);
     this.rows = groups ? [...this.content.querySelectorAll('.topics > li')] : [];
+    if (this.current && !this.current.outdated) this.activate(this.current);
+    else this.followFile();
     this.rows.forEach((row, i) => {
       const node = groups[i];
       if (node.outdated) return;
       row.classList.toggle('linked', this.marked.includes(node));
       row.onpointerenter = event => {
-        if (!this.wheelPoint && event.pointerType !== 'touch' && this.hover?.node !== node &&
-            !row.querySelector('.topic-ask')) this.enter(this.targets[i]);
+        if (!this.wheelPoint && event.pointerType !== 'touch' && this.visibleNode(this.hover?.node) !== node &&
+            !row.querySelector('.topic-ask')) this.enter(this.targets[i], false, event);
       };
       row.onpointerleave = () => {
         if (!this.wheelPoint && this.rows[i] === row) this.leave();
       };
       row.onclick = event => {
+        if (this.rows[i] !== row) return;
         const link = event.target.closest('.topic-file');
         if (!link) return;
-        this.wheelPoint = null;
         this.enter(targetFor(node, link.dataset.path), true);
       };
     });
   }
 
   mark(targets, reveal = false) {
-    this.marked = targets.map(t => t.node);
-    let first;
+    this.marked = targets.map(t => this.visibleNode(t.node));
     this.rows.forEach((row, i) => {
       const match = this.marked.includes(this.groups[i]);
-      if (match) first ??= row;
       row.classList.toggle('linked', match);
     });
-    if (reveal) first?.scrollIntoView({ block: 'nearest' });
+    if (reveal && this.marked.length) {
+      if (!this.marked.includes(this.current)) this.activate(this.marked[0]);
+      this.rows[this.groups.indexOf(this.current)]?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
-  enter(target, immediate = false) {
+  enter(target, immediate = false, pointer) {
     this.leave();
     this.hover = target;
     this.mark([target]);
     this.related?.(target.node.paths || [target.path]);
     const preview = async () => {
+      const node = this.visibleNode(target.node);
+      const row = this.rows[this.groups?.indexOf(node)];
+      const action = pointer && row?.querySelector('.topic-meta button:hover');
+      // An accordion change can put a different button under a stationary
+      // mouse. Wait for real pointer movement before previewing another row.
+      if (pointer && this.current !== node) {
+        this.wheelPoint = { x: pointer.clientX, y: pointer.clientY };
+        // Both a larger title and a collapsing neighbor can displace an
+        // action under the pointer. Keep the target still until clicked.
+        if (action && this.path !== target.path) return this.leave();
+      }
+      if (action?.closest(fileControls)) return this.leave();
+      // We can still highlight lines in the visible file without a reflow.
+      if (!action) this.activate(node);
       this.request?.abort();
       this.jump = immediate ? target : null;
       const request = this.request = new AbortController();

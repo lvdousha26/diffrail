@@ -1,0 +1,20 @@
+.startup-outline { margin: 16px clamp(12px, 3vw, 44px); color: var(--ink) }
+.startup-outline .outline-caption {
+  display: flex; align-items: center; gap: 7px;
+  color: var(--muted); font-size: 13px; font-weight: 550;
+}
+.startup-outline section { padding: 12px 0 }
+.startup-outline section + section { border-top: 1px solid var(--edge) }
+.startup-outline header, .startup-outline button {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  text-align: left; width: 100%; padding: 0; height: 34px;
+}
+.startup-outline header { font-size: 17px }
+.startup-outline button { font-size: 15px; color: var(--ink); padding: 0 8px; margin-inline: -8px; width: calc(100% + 16px) }
+.startup-outline button:is([aria-current],:hover) { color: var(--accent) }
+.startup-outline button[aria-current] { font-weight: 620 }
+.startup-outline .outline-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.startup-outline small { color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums }
+.startup-outline .outline-points { margin-inline-start: 16px }
+.startup-outline .outline-points button { color: var(--muted); font-size: 14px; height: 32px }
+.startup-outline .outline-points button:hover { color: var(--accent) }

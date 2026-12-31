@@ -52,10 +52,18 @@ async function review(page, _, mock) {
   const linked = page.locator('.topic.linked');
   const highlighted = patch.locator('.cell.linked');
   const leave = () => page.locator('#settings').hover();
+  const current = async title => {
+    const active = page.locator('.topic.current');
+    await active.filter({ hasText: title }).waitFor();
+    assert.equal(await active.count(), 1);
+    assert.ok(await active.locator('.impact').isVisible());
+    assert.equal(await page.locator('.topic:not(.current) :is(.impact,.topic-subtopics):visible').count(), 0);
+  };
   const fromCode = async (hasText, title) => {
     await patch.locator('.cell').filter({ hasText }).hover();
     await linked.filter({ hasText: title }).waitFor();
     assert.equal(await linked.count(), 1, hasText);
+    await current(title);
   };
 
   // This browser uses en-US. Returning to auto after Chinese must switch
@@ -82,16 +90,30 @@ async function review(page, _, mock) {
   await fromCode('initialize()', 'Initialize');
   await leave();
   await linked.waitFor({ state: 'hidden' });
+  await current('Initialize');
 
   // Wait for the debounced preview itself instead of sleeping for 180 ms.
   const all = topic('All rules');
-  const resting = await measure(all);
-  assert.ok(resting.panel >= 0.45, 'topic panel should occupy at least 45% of the viewport');
-  assert.ok(resting.title >= 21 && resting.impact >= 17, 'topic text is too small');
   await all.hover();
   await page.locator('#name').filter({ hasText: 'beta.js' }).waitFor();
   const pointed = patch.locator('.pointed').filter({ hasText: /before\(1\)|after\(1\)/ });
   await pointed.waitFor();
+  await highlighted.first().waitFor();
+  await current('All rules');
+  // Changing topics moves the detail section. Hovering the same topic
+  // again should only lift the card, without moving its neighbours.
+  await leave();
+  await linked.waitFor({ state: 'hidden' });
+  await current('All rules');
+  const resting = await measure(all);
+  const compact = await measure(topic('Initialize'));
+  assert.ok(resting.panel >= 0.45, 'topic panel should occupy at least 45% of the viewport');
+  assert.ok(resting.title >= 30 && resting.impact >= 17, 'current topic text is too small');
+  assert.ok(compact.title >= 15 && compact.title <= 18, 'secondary titles should be compact and readable');
+  assert.ok(compact.height < resting.height * 0.65, 'inactive cards should take substantially less space');
+  assert.equal(await all.locator('.topic-more').count(), 0, 'single files need no disclosure');
+  assert.ok(await all.locator('.topic-file').isVisible());
+  await all.hover();
   await highlighted.first().waitFor();
   const raised = await measure(all);
   const scale = Math.min(raised.width / resting.width, raised.height / resting.height);
@@ -181,6 +203,23 @@ async function review(page, _, mock) {
   const still = await measure(outer);
   assert.ok(still.inside);
   assert.deepEqual([still.width, still.height], [narrow.width, narrow.height], 'reduced motion should suppress zoom');
+
+  // Returning to the top exposes the previously visited children only
+  // while their parent is current. The other file stays reachable.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await click('#ai-back');
+  await all.hover();
+  await current('All rules');
+  await all.locator('.topic-subtopics').waitFor();
+  await topic('Initialize').hover();
+  await current('Initialize');
+  await page.locator('#name').filter({ hasText: 'alpha.js' }).waitFor();
+  const beta = all.locator('.topic-file');
+  assert.ok(await beta.isVisible());
+  await beta.click();
+  await current('All rules');
+  await all.locator('.topic-subtopics').waitFor();
+  await pointed.waitFor();
   mock.count(5);
 }
 

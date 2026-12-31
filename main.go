@@ -23,7 +23,7 @@ import (
 	"github.com/lvdousha26/diffrail/internal/desktop"
 )
 
-const version = "0.9.0"
+const version = "0.9.5"
 
 //go:embed THIRD_PARTY_NOTICES.txt
 var licenses string

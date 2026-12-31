@@ -41,6 +41,7 @@ async function review(page, edit, mock) {
     await page.locator('#patch .pointed').filter({ hasText: sql }).waitFor();
     assert.equal(await page.locator('#name').textContent(), risky);
     assert.deepEqual(await topics.locator('.topic-copy b').allTextContents(), ['Query 0', 'Query 1']);
+    assert.equal(await page.locator('.topic.current .impact:visible').count(), 1);
     await toggle.click();
     assert.ok(await item.isHidden());
     mock.count(1);

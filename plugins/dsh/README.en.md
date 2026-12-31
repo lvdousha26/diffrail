@@ -26,7 +26,9 @@ Each DSH session reuses a process for each mode. Closing a browser tab leaves th
 
 ## Local access
 
-Use DSH Web as the owner directly on loopback. The host reads the working directory from the live DSH session. It rejects remote execution hosts, forwarded requests, UNC paths and browser-supplied file paths. The launch endpoint returns a status code only. Diffrail keeps its own URL and token. The plugin makes no model calls and does not pass DSH or provider credentials to the viewer. If you separately enable AI summaries inside Diffrail, its data-sharing and billing notices apply.
+Use DSH Web as the owner directly on loopback. The host reads the working directory from the live DSH session. It rejects remote execution hosts, forwarded requests, UNC paths and browser-supplied file paths. The launch endpoint returns a status code only. Diffrail keeps its own URL and token. The plugin makes no model calls and does not pass DSH or provider credentials to the viewer.
+
+On Windows, the viewer launched from DSH shares settings with standalone Diffrail. With **Summarize on open** enabled, a cache miss may send filenames and samples to your configured model and incur charges, even in read-only mode. Turn this option off in Diffrail before opening sensitive projects.
 
 ## Source checkouts
 

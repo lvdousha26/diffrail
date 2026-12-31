@@ -216,11 +216,10 @@ func validSelection(lang string, items []Item, limit int) bool {
 
 func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
 	minInputs := 1
-	if op == merge || op == tree {
+	if op == tree || op == merge && c.Paper() {
+		minInputs = 2
+	} else if op == merge {
 		minInputs = 5
-		if c.Paper() {
-			minInputs = 2
-		}
 	}
 	if len(items) < minInputs || !validSelection(lang, items, op.maxItems()) {
 		return messages{}, errInput
@@ -364,7 +363,7 @@ func (c *Client) SummarizeBlocks(ctx context.Context, lang string, items []Item)
 }
 
 // SummarizeTree returns block summaries sorted by ID and 2–4 topics in one
-// request. Papers can use it even for 2–4 blocks to get shared citations.
+// request. Even two excerpts can have distinct goals and supporting details.
 func (c *Client) SummarizeTree(ctx context.Context, lang string, items []Item) (Result, error) {
 	return c.send(ctx, tree, lang, items)
 }

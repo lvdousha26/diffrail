@@ -79,6 +79,46 @@ func TestTreeRequest(t *testing.T) {
 			t.Fatalf("wrong leaf order at %d: %+v", i, g)
 		}
 	}
+	if !ValidTree(got.Topics, got.Groups, len(items)) || ValidTree(got.Topics, leaves, len(items)) {
+		t.Fatal("cached leaves must follow item order")
+	}
+}
+
+func TestSmallTree(t *testing.T) {
+	c := mustClient(t, "http://127.0.0.1", "")
+	leaves := testGroups([]int{1}, []int{2}, []int{3}, []int{4})
+	for n := 2; n <= 4; n++ {
+		items := batchItems(n)
+		for _, lang := range []string{"en", "zh"} {
+			if tokens, err := c.EstimateTree(lang, items); err != nil || tokens == 0 {
+				t.Fatalf("estimating %d items: %d %v", n, tokens, err)
+			}
+			prompt, err := c.prepare(tree, lang, items)
+			if err != nil || !strings.Contains(prompt.system, fmt.Sprintf("2–%d", n)) {
+				t.Fatalf("wrong bounds for %d items: %v", n, err)
+			}
+			if n == 2 && strings.Contains(prompt.system, "[1,2]") {
+				t.Fatal("example combines both IDs despite requiring two topics")
+			}
+		}
+		parents := testGroups([]int{1}, []int{2, 3, 4}[:n-1])
+		reply := modelReply(t, map[string][]Group{"groups": leaves[:n], "topics": parents})
+		result, err := tree.decodeResponse([]byte(reply), n)
+		if err != nil || !ValidTree(result.Topics, result.Groups, n) {
+			t.Fatalf("valid %d-item tree: %v", n, err)
+		}
+		if ValidTree(parents[:1], leaves[:n], n) || ValidTree(parents, leaves[:n-1], n) {
+			t.Fatal("incomplete cached tree accepted")
+		}
+		parents[1].IDs[0] = 1
+		if ValidTree(parents, leaves[:n], n) {
+			t.Fatal("duplicate cached parent ID accepted")
+		}
+	}
+	leaves[0].Links = []Link{{ID: 2, Role: "claim", Note: "Wrong owner"}}
+	if ValidTree(testGroups([]int{1}, []int{2}), leaves[:2], 2) {
+		t.Fatal("cached leaf must cite itself")
+	}
 }
 
 func TestBlockAndMergeRequests(t *testing.T) {
@@ -205,13 +245,16 @@ func TestBatchEstimate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("estimate or invalid input reached network") }))
 	defer server.Close()
 	c := mustClient(t, server.URL, "")
-	for _, n := range []int{0, 1, 4, MaxItems + 1} {
+	for _, n := range []int{0, 1, 2, 3, 4, MaxItems + 1} {
 		items := batchItems(n)
 		if _, err := c.Merge(t.Context(), "zh", items); err != errInput {
 			t.Fatalf("accepted %d merge inputs", n)
 		}
 		if _, err := c.Estimate("zh", items, true); err != errInput {
 			t.Fatalf("estimated %d merge inputs", n)
+		}
+		if n >= 2 && n <= 4 {
+			continue // Small inputs are valid for TREE, but not a standalone merge.
 		}
 		if _, err := c.SummarizeTree(t.Context(), "en", items); err != errInput {
 			t.Fatalf("accepted %d tree inputs", n)

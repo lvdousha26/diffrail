@@ -9,7 +9,7 @@ const errors = {
   'Cannot render this PDF page.': tr('无法渲染这一页。', 'Cannot render this PDF page.'),
   'Invalid PDF page or line.': tr('页码或原文行号无效。', 'Invalid PDF page or line.'),
   'invalid figure request': tr('请检查选区和上下文。', 'Check the crop and context.'),
-  'figure reading requires a PDF paper': tr('请在 PDF 论文模式下读图。', 'Use paper mode with a PDF to read figures.'),
+  'figure reading requires a PDF paper': tr('读图仅适用于识别为论文的 PDF。', 'Figure reading is available for PDFs recognized as research papers.'),
   'figure reading in progress': tr('上一次读图尚未结束。', 'A figure request is already in progress.'),
 };
 

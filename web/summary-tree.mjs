@@ -4,6 +4,7 @@
 export class SummaryTree {
   trail = [{ id: 'root' }];
   prefetch = false;
+  twoLevels = false;
   paused = false;
 
   constructor(load, render, usage, invalidate) {
@@ -83,7 +84,9 @@ export class SummaryTree {
   pump() {
     if (!this.job && !this.paused) {
       const node = !this.current.groups ? !this.current.missing && this.current :
-        !this.cacheOnly && this.prefetch && this.trail.length < 4 &&
+        // The root already spent its single request. Even a short paper
+        // with only valid leaves must wait for an explicit drill-down.
+        !this.cacheOnly && this.prefetch && !(this.twoLevels && this.trail.length === 1) && this.trail.length < 4 &&
         this.current.groups.find(child => child.expandable && !child.outdated && !child.groups && !child.error);
       if (node) {
         this.job = { node, controller: new AbortController() };

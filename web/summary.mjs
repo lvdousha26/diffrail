@@ -5,6 +5,7 @@ import { SummaryTree } from './summary-tree.mjs';
 import { FullReview } from './full.mjs';
 import { TopicQuestions } from './ask.mjs';
 import { ReviewRisks } from './risks.mjs';
+import { renderOutline } from './startup-outline.mjs';
 import { blockPages, fileCount, pointSource, sourcePage, topicProgress, topics, tr } from './summary-view.mjs';
 
 const panel = $('summary');
@@ -83,10 +84,6 @@ export class Summary {
     }
     // A slow cache read cannot replace a form the user has started editing.
     for (const event of ['input', 'click']) $('ai-setup').addEventListener(event, () => this.cancelRestore(), true);
-    $('ai-paper').onchange = () => {
-      if (this.paperKey) remember(this.paperKey, $('ai-paper').checked ? 'yes' : 'no');
-      this.method();
-    };
     for (const name of methods) $('ai-' + name).onclick = () => this.method(name);
     $('ai-generate').onclick = () => this.start();
     $('ai-stop').onclick = () => {
@@ -102,7 +99,7 @@ export class Summary {
     };
     $('ai-forget').onclick = () => this.forget(true);
     $('ai-clear-cache').onclick = () => this.clearCache();
-    $('ai-prefetch').title = tr('预取当前层下的子主题，最多多发 4 次请求', 'Up to 4 extra requests for the next level');
+    $('ai-prefetch').title = tr('一次生成前两层。继续下钻时按层预取。', 'Generate two levels together. Prefetch one level as you drill down.');
     window.addEventListener('pagehide', () => {
       this.profile.clearKey();
       this.cancel();
@@ -153,6 +150,7 @@ export class Summary {
 
   cancel() {
     this.cancelRestore();
+    this.endOutline();
     this.closePDF?.();
     clearTimeout(this.autoTimer);
     this.questions.pause();
@@ -182,7 +180,7 @@ export class Summary {
 
   freeze(ticket) {
     this.starting = ticket;
-    $('ai-setup').inert = $('ai-controls').inert = $('ai-back').disabled = !!ticket;
+    $('ai-setup').inert = $('ai-loading').inert = $('ai-controls').inert = $('ai-back').disabled = !!ticket;
     $('ai-content').inert = $('ai-trail').inert = $('ai-config').disabled = !!ticket;
     $('review-risks').inert = !!ticket;
     this.choose(this.currentFile);
@@ -240,7 +238,6 @@ export class Summary {
     if (single) current = true;
     this.currentFile = current;
     $('ai-all').parentElement.hidden = single;
-    $('ai-paper').closest('label').hidden = !single;
     $('ai-all').textContent = this.reader ? tr('整个项目', 'Entire project') : t('All changes');
     pressed('ai-all', !current);
     pressed('ai-current', current);
@@ -265,7 +262,7 @@ export class Summary {
           'The estimate is local. Starting sends filenames and all readable content. Check for secrets first.') :
         tr('生成时将把文件名和抽样内容发到上方接口，请先检查敏感信息。',
           'Generating sends filenames and selected excerpts to this provider. Check for secrets first.');
-      if (this.kind === 'document' && $('ai-paper').checked) {
+      if (this.paper) {
         if (!estimate) $('ai-disclosure').textContent += tr('抽样可能遗漏关键证据。', ' Sampling may miss key evidence.');
         if (!$('pdf-open').hidden) $('ai-disclosure').textContent += tr('仅在原页确认读图后发送裁图。', ' A crop is sent only after confirmation in the PDF viewer.');
       }
@@ -287,7 +284,7 @@ export class Summary {
         'Get an overview in one request, then expand topics on demand. Larger inputs run in batches.') :
       this.reviewMethod === 'full' ?
       tr('内容较少时一次建树，较多时最多 3 批并发，再合并摘要。', 'One request for small reviews. Larger reviews run up to 3 batches at once, then merge summaries.') : enabled ?
-      tr('每层最多多发 4 次请求，打开子主题更快。', 'Up to 4 extra requests per level for faster navigation.') :
+      tr('一次生成主题和子主题。继续展开时每层最多额外请求 4 次。', 'One request for topics and subtopics. Drilling down adds up to four requests per level.') :
       tr('先请求一次，展开新主题时再计费。', 'One initial request. Opening a new topic may incur another charge.');
     if (this.page === 'tree' && !this.full && !this.changed?.size) this.tree?.mode(enabled);
   }
@@ -300,7 +297,37 @@ export class Summary {
     this.choose(this.currentFile);
     notice(message);
     const loaded = this.profile.load();
-    if (restore) this.restoreTopics(loaded);
+    if (restore) {
+      if (this.state().snapshot?.startup) this.showOutline();
+      this.restoreTopics(loaded);
+    }
+  }
+
+  showOutline() {
+    const { snapshot, active } = this.state();
+    if (!active || !snapshot) return;
+    this.clearOutline?.();
+    const box = $('startup-outline');
+    box.hidden = false;
+    if (this.page === 'setup') {
+      $('ai-setup').hidden = true;
+      $('ai-config').hidden = false;
+      $('ai-title').textContent = tr('正在准备主题…', 'Preparing topics…');
+    }
+    this.clearOutline = renderOutline(box, snapshot, active, this.select);
+    this.outlineFile = active;
+  }
+
+  endOutline() {
+    if (!this.clearOutline) return;
+    this.clearOutline();
+    this.clearOutline = this.outlineFile = null;
+    $('startup-outline').hidden = true;
+    if (this.page === 'setup') {
+      $('ai-setup').hidden = false;
+      $('ai-config').hidden = true;
+      $('ai-title').textContent = t('AI settings');
+    }
   }
 
   cancelRestore() {
@@ -324,21 +351,34 @@ export class Summary {
     const { active, snapshot, mode } = this.state();
     const controller = this.restoring = new AbortController();
     const { signal } = controller;
+    // Exploring another file in the outline doesn't change a project review.
     const current = () => !signal.aborted && this.state().snapshot === snapshot &&
-      this.state().active === active && !panel.hidden && !this.starting && !this.session;
+      (this.state().active === active || this.profile.data?.autoOpen && this.kind !== 'document') &&
+      !panel.hidden && !this.starting && !this.session;
     let info;
     try {
       await loaded;
-      const { savedId, baseUrl, model } = this.profile.data || {};
+      const { savedId, baseUrl, model, autoOpen } = this.profile.data || {};
       if (!current() || !savedId || !this.profile.useSaved || this.profile.edited) return;
       $('ai-setup').setAttribute('aria-busy', 'true');
-      // This endpoint cannot call the model on a miss. Do not start a
-      // normal review or silently enable persistence for another scope.
-      const readingMode = this.kind === 'document' ? $('ai-paper').checked : undefined;
+      // A saved key alone never authorizes a request. Restore is strictly
+      // local. Only a confirmed miss may start the opted-in quick review.
+      const readingMode = this.paper;
       info = await post('ai/restore', {
-        mode, path: active.path, tag: snapshot.tag, lang: language, savedId, baseUrl, model, paper: readingMode,
+        mode, path: autoOpen && this.kind !== 'document' ? '' : active.path,
+        tag: snapshot.tag, lang: language, savedId, baseUrl, model, paper: readingMode, twoLevels: !!autoOpen,
       }, signal);
-      if (!info.cached || !current() || readingMode !== undefined && info.paper !== readingMode) return;
+      if (!current() || document.querySelector('dialog[open]')) return;
+      if (!info.cached) {
+        if (info.cached === false && autoOpen && this.profile.matchesSaved && !document.hidden) {
+          this.choose(false);
+          this.method('quick');
+          this.profile.cacheByDefault(true);
+          await this.start(false, false, true);
+        }
+        return;
+      }
+      if (readingMode !== undefined && info.paper !== readingMode) return;
       const { path = '', full, smart, paper, contextTokens } = info;
       if (paper) await this.loadPaper();
       if (!current()) return;
@@ -346,7 +386,7 @@ export class Summary {
       if (smart) $('ai-context').value = String(contextTokens);
       this.method(smart ? 'smart' : full ? 'full' : 'quick');
       this.choose(!!path);
-      persist.checked = true;
+      this.profile.cacheByDefault(true);
       this.selection = { mode, tag: snapshot.tag, path, review, revision: path && active.revision, revisions: revisions(snapshot, path) };
       this.session = info.session;
       this.lock(true, savedId);
@@ -362,12 +402,16 @@ export class Summary {
         if (smart) this.full.approvedStrategy = 'direct';
         this.full.progress = { ...info.progress, groups: info.groups };
       }
+      this.endOutline();
       this.display('tree');
     } catch (e) {
       if (current() && e.status !== 409) this.profile.report(e);
     } finally {
       if (info?.session && info.session !== this.session) post('ai/forget', { session: info.session }).catch(() => {});
-      if (this.restoring === controller) this.cancelRestore();
+      if (this.restoring === controller) {
+        this.cancelRestore();
+        this.endOutline();
+      }
     }
   }
 
@@ -382,14 +426,12 @@ export class Summary {
 
   update() {
     const { snapshot, mode } = this.state();
-    // A manual correction belongs to this document in this tab. Reloads
-    // for a language change keep it, but a different document starts fresh.
-    const revision = snapshot?.kind === 'document' && snapshot.files[0]?.revision;
-    const paperKey = revision ? 'paper-' + revision : null;
-    if (this.kind !== snapshot?.kind || this.paperKey !== paperKey) {
+    if (this.clearOutline && this.state().active !== this.outlineFile) this.showOutline();
+    // Explicit false keeps ordinary documents out of the paper cache.
+    const paper = snapshot?.kind === 'document' ? !!snapshot.paper : undefined;
+    if (this.kind !== snapshot?.kind || this.paper !== paper) {
       this.kind = snapshot?.kind;
-      this.paperKey = paperKey;
-      $('ai-paper').checked = !!paperKey && readPref(paperKey, snapshot.paper ? 'yes' : 'no') === 'yes';
+      this.paper = paper;
       this.reader = this.kind === 'project' || this.kind === 'document';
       if (this.kind) this.auto(false);
       $('ai-trail').setAttribute('aria-label', this.reader ? tr('阅读路径', 'Reading path') : t('Review history'));
@@ -429,7 +471,7 @@ export class Summary {
       tr('内容已更新，请重新生成摘要。', 'Content updated. Generate a new summary to continue.'));
   }
 
-  async start(update = false, automatic = false) {
+  async start(update = false, automatic = false, startup = false) {
     this.cancelRestore();
     const { active, snapshot, mode } = this.state();
     if (this.starting || !snapshot || update && (!this.selection || this.kind) || !update && this.currentFile && !active) return;
@@ -438,7 +480,7 @@ export class Summary {
     const review = update ? this.selection.review : this.reviewMethod === 'smart' ?
       { full: true, smart: true, contextTokens: Number($('ai-context').value) } :
       { full: this.reviewMethod === 'full' };
-    if (this.kind === 'document') review.paper = $('ai-paper').checked;
+    if (this.kind === 'document') review.paper = this.paper;
     const { full } = review;
     // A manual estimate starts a new approval cycle. A subsequent write
     // cannot silently run that plan or restart the previous token budget.
@@ -448,6 +490,7 @@ export class Summary {
     clearTimeout(this.autoTimer);
     const credentials = this.session ? { session: this.session } : this.profile.credentials();
     if (!credentials) return;
+    const twoLevels = !full && (startup || this.prefetch);
     const ticket = { mode, path, tag: snapshot.tag, revision, review, revisions: revisions(snapshot, path) };
     const previous = automatic ? this.full : null;
     this.closePDF?.();
@@ -461,7 +504,8 @@ export class Summary {
         if (this.starting !== ticket) return;
       }
       // Creating the local session is separate from spending the first request.
-      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, ...review, persist: persist.checked });
+      const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, ...review,
+        persist: persist.checked, startup, twoLevels });
       if (this.starting !== ticket) {
         post('ai/forget', { session: info.session }).catch(() => {});
         return;
@@ -472,13 +516,14 @@ export class Summary {
       this.changed = this.full = this.last = null;
       this.freeze(null);
       this.lock(true, credentials.savedId);
-      if (automatic && (!this.automatic || panel.hidden || document.hidden)) {
+      if (automatic && !this.automatic || (automatic || startup) && (panel.hidden || document.hidden || document.querySelector('dialog[open]'))) {
         this.tree = this.selection = null;
         this.setup(tr('已取消自动更新。', 'Automatic update canceled.'));
         return;
       }
       this.counts = info;
       this.attachTree(info, full);
+      this.tree.twoLevels = twoLevels;
       if (full) {
         if (previous?.limit) {
           const remaining = previous.limit - (previous.progress?.spent ?? 0);
@@ -491,7 +536,7 @@ export class Summary {
         return;
       }
       this.display('tree');
-      this.autoRunning = automatic;
+      this.autoRunning = automatic || startup;
       this.tree.resume();
     } catch (e) {
       if (this.starting !== ticket) return;
@@ -502,7 +547,10 @@ export class Summary {
         $('ai-delta').textContent = e.message;
       } else this.profile.report(e);
     } finally {
-      if (this.starting === ticket) this.freeze(null);
+      if (this.starting === ticket) {
+        this.freeze(null);
+        this.endOutline();
+      }
     }
   }
 
@@ -623,12 +671,18 @@ export class Summary {
     const reviewTitle = this.selection?.review.smart ? 'Smart overview' : 'Every block';
     $('ai-title').textContent = t(page === 'source' ? sourceTitle : page === 'full' ? reviewTitle : 'AI settings');
     panel.setAttribute('aria-labelledby', page === 'tree' ? 'ai-scope' : 'ai-title');
-    if (page === 'tree') $('ai-title').after($('ai-controls'));
-    else $('ai-cost').before($('ai-controls'));
+    if (page === 'tree') {
+      $('ai-title').after($('ai-controls'));
+      $('ai-auto').before($('ai-loading'));
+    } else {
+      $('ai-controls').append($('ai-loading'));
+      $('ai-cost').before($('ai-controls'));
+    }
     $('ai-footer').hidden = page === 'source' && !this.tree;
     panel.classList.remove('wide');
     content.hidden = page === 'setup' || page === 'full';
     scope.textContent = tr('生成方式', 'Loading');
+    $('ai-prefetch').textContent = page === 'setup' ? tr('两层速览', 'Two levels') : t('Prefetch one level');
     scope.title = '';
     $('ai-scroll').scrollTop = 0;
     if (page === 'tree') this.render();
@@ -647,6 +701,7 @@ export class Summary {
   render() {
     if (this.page !== 'tree' || !this.tree) return;
     const { current, trail, job, background } = this.tree;
+    if (current.groups || this.tree.paused) this.endOutline();
     if (!job) this.autoRunning = false;
     this.history();
     this.showChanges();
@@ -659,14 +714,18 @@ export class Summary {
     // In a single-file scope every group refers to a different span of the same path.
     const files = !this.full && this.counts.files > 1 && trail[0].groups ?
       trail[0].groups.reduce((sum, g) => sum + g.files, 0) : this.counts.files;
-    const label = this.selection.review.paper ? tr('论文论点', 'Claims') :
-      this.kind === 'document' ? tr('阅读提纲', 'Outline') : this.selection.path || fileCount(files);
+    const label = this.selection.path || fileCount(files);
     const skipped = this.full ? 0 : this.counts.skipped + this.counts.files - files;
     scope.textContent = trail.length === 1 ? label : tr(`第 ${trail.length} 层`, `Level ${trail.length}`);
     scope.title = [label, ...trail.slice(1).map(n => n.title)].join(' / ');
+    if (current.groups && skipped && trail.length === 1) {
+      scope.textContent += tr(` · 跳过 ${skipped}`, ` · ${skipped} skipped`);
+      scope.title += tr(`\n跳过 ${skipped} 个敏感或非文本文件`, `\nSkipped ${skipped} sensitive or non-text files`);
+    }
     showUsage();
+    if (this.tree.cacheOnly) $('ai-usage').title += tr('\n本机缓存，缺少的主题需手动生成。', '\nLocal cache. Generate missing topics manually.');
     if (this.prefetchGroups && current.groups === this.prefetchGroups && !this.changed?.size && content.querySelector('.prefetch-status')) {
-      topicProgress(content.querySelector('.topics'), this.tree);
+      topicProgress(content.querySelector('.topics'), this.tree, this.openReference);
       if (!background) {
         content.querySelector('.prefetch-status').remove();
         this.prefetchGroups = null;
@@ -679,7 +738,8 @@ export class Summary {
       const parent = element('div', 'topic-parent');
       const outdated = this.changed?.size && (current.paths || [current.path]).some(path => this.changed.has(path));
       if (!outdated) parent.dataset.node = current.id;
-      parent.append(element('b', '', current.title), element('span', 'impact', outdated ? tr('待更新', 'Out of date') : current.impact));
+      parent.append(element('b', '', current.title));
+      if (outdated) parent.append(element('span', '', tr('待更新', 'Out of date')));
       next.append(parent);
     }
     if (current.groups) {
@@ -688,15 +748,10 @@ export class Summary {
         g.outdated = !!this.changed?.size && (g.paths || [g.path]).some(path => this.changed.has(path));
       }
       const read = (node, file = Math.max(0, node.paths?.indexOf(node.path) ?? 0)) => this.source(node, file);
-      const list = topics(this.tree, read, this.related, this.kind === 'document');
+      const list = topics(this.tree, read, this.related, this.kind === 'document', this.openReference);
       if (this.selection.review.paper) this.paperView.mountPaper(list, current.groups, this.openReference, this.openPDF);
       next.append(list);
-      if (skipped && trail.length === 1) {
-        next.append(element('p', 'ai-status', tr(`已跳过 ${skipped} 个敏感或非文本文件`,
-          `Skipped ${skipped} sensitive or non-text files`)));
-      }
-      if (this.tree.cacheOnly) next.append(element('p', 'ai-status', tr('本机缓存 · 缺少的主题需手动生成', 'Local cache · Generate missing topics manually')));
-      if (background) next.append(element('p', 'ai-status prefetch-status', tr('正在预取下一层…', 'Prefetching the next level…')));
+      if (background) next.append(element('p', 'ai-status prefetch-status', tr('预取中…', 'Prefetching…')));
     } else if (this.changed?.size) {
       next.append(element('p', 'ai-status', tr('更新后继续审阅。', 'Update to continue reviewing.')));
     } else if (current.missing) {

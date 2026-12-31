@@ -10,7 +10,10 @@ function fixture(dir) {
   return path.join(dir, '.git', 'cache', 'Diffrail', 'model.dpapi');
 }
 
-const reply = items => items.map(({ id }) => ({ ids: [id], title: 'Change ' + id, impact: 'Runs the action.' }));
+function reply(items, n, system) {
+  const groups = items.map(({ id }) => ({ ids: [id], title: 'Change ' + id, impact: 'Runs the action.' }));
+  return system.startsWith('TREE.') ? { groups, topics: groups.map(g => ({ ...g, title: 'Goal ' + g.ids[0] })) } : groups;
+}
 
 const opening = new WeakMap();
 function watchProfile(page) {
@@ -45,7 +48,9 @@ async function save(page, file, mock) {
   assert.ok(!(await settings(page, mock)).savedId);
   await mock.configure();
   await page.fill('#ai-model', 'initial-model');
+  await page.uncheck('#ai-auto-open');
   const saved = await settings(page, mock, 'save');
+  assert.equal(saved.autoOpen, false);
   assert.equal(saved.model, 'initial-model');
   assert.ok(saved.savedId);
   const blob = fs.readFileSync(file);
@@ -58,10 +63,13 @@ async function save(page, file, mock) {
 async function restore(page, file, mock) {
   const saved = await settings(page, mock);
   assert.equal(saved.model, 'initial-model');
+  assert.ok(!await page.isChecked('#ai-auto-open'));
   // Changing just the model is safe without asking for the key again.
   await page.fill('#ai-model', 'local-mock');
+  assert.ok(!await page.isChecked('#ai-auto-open'));
   const updated = await settings(page, mock, 'save');
   assert.equal(updated.model, 'local-mock');
+  assert.equal(updated.autoOpen, false);
   mock.count(0);
 
   // A different path on the same host must not receive either a pasted

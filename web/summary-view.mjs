@@ -1,5 +1,4 @@
 import { element, icon, language, t } from './ui.mjs';
-import { stats } from './rail.mjs';
 
 export const tr = (zh, en) => language === 'zh' ? zh : en;
 export const fileCount = n => tr(`${n} 个文件`, `${n} file${n === 1 ? '' : 's'}`);
@@ -30,14 +29,16 @@ function action(id, glyph, label, click, disabled = false) {
 }
 
 const filePages = new WeakMap();
-const foldedSlots = new WeakMap();
+const filePickers = new WeakMap();
 export const overlay = matchMedia('(max-width: 880px)');
 let activePath;
 
 export function selectTopicFile(path) {
-  activePath = path;
+  if (activePath !== path) {
+    activePath = path;
+    for (const root of document.querySelectorAll('.topic-files')) filePickers.get(root)?.();
+  }
   for (const link of document.querySelectorAll('.topic-file')) {
-    foldedSlots.get(link)?.(path);
     link.setAttribute('aria-current', link.dataset.path === path);
   }
 }
@@ -45,18 +46,9 @@ export function selectTopicFile(path) {
 // Keep just one page of buttons in the DOM, even for repository-wide
 // topics. Remember the page through a prefetch redraw or a trip to Source.
 function topicFiles(node, paths, read) {
-  const limit = 3, size = 9;
-  const root = element('div', 'topic-files');
-  const list = element('div', 'topic-links');
-  const names = new Map();
-  for (const path of paths) {
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    names.set(name, (names.get(name) || 0) + 1);
-  }
-  function labelFile(btn, path) {
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    const line = paths.length === 1 && (node.new || node.old);
-    const label = names.get(name) > 1 || paths.length === 1 ? path : name;
+  const size = 9;
+  function labelFile(btn, path, label = path) {
+    const line = paths.length === 1 && !node.reading && (node.new || node.old);
     btn.textContent = label + (line ? ':' + line : '');
     btn.title = btn.dataset.path = path;
     btn.setAttribute('aria-label', tr('定位到 ', 'Go to ') + path + (line ? ':' + line : ''));
@@ -72,58 +64,100 @@ function topicFiles(node, paths, read) {
     };
     return btn;
   }
-  root.append(list);
-  if (paths.length <= limit) {
-    list.append(...paths.map(link));
-    return root;
-  }
+  if (paths.length === 1) return link(paths[0]);
 
+  const root = element('div', 'topic-files');
+  const list = element('div', 'topic-links');
   const more = element('button', 'topic-more');
+  more.append(icon('right'), fileCount(paths.length));
   const pages = element('div', 'topic-pager');
   const count = element('span');
-  const prev = action(null, 'left', 'Previous page', () => draw(filePages.get(node) - 1));
-  const next = action(null, 'right', 'Next page', () => draw(filePages.get(node) + 1));
+  const prev = action(null, 'left', 'Previous page', () => draw(filePages.get(node).page - 1));
+  const next = action(null, 'right', 'Next page', () => draw(filePages.get(node).page + 1));
   prev.classList.add('topic-prev');
   next.classList.add('topic-next');
   pages.append(prev, count, next);
-  root.append(more, pages);
-  more.onclick = () => draw(filePages.has(node) ? null : 0);
+  root.append(more, list, pages);
+  const selectedPage = () => Math.floor(paths.indexOf(activePath) / size);
+  more.onclick = () => draw(filePages.has(node) ? null : Math.max(0, selectedPage()));
+  root.addEventListener('collapse', () => draw(null));
+
+  // Keep the direct shortcut in sync with the file rail, including files
+  // beyond the first page. Only mount the full paths when requested.
+  const fallback = paths.includes(node.path) ? node.path : paths[0];
+  const preview = link(fallback);
+  const updatePreview = () => {
+    const path = paths.includes(activePath) ? activePath : fallback;
+    if (preview.dataset.path === path && preview.isConnected) return;
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const duplicate = paths.some(p => p !== path && (p === name || p.endsWith('/' + name)));
+    labelFile(preview, path, duplicate ? path : name);
+  };
+
+  // Preserve manual paging through a redraw. Follow a new selection from
+  // the rail or Source, even when its link wasn't on the previous page.
+  function currentPage() {
+    const saved = filePages.get(node);
+    if (!saved || saved.path === activePath) return saved?.page;
+    saved.path = activePath;
+    const selected = selectedPage();
+    return selected >= 0 ? selected : saved.page;
+  }
+  filePickers.set(root, () => {
+    const page = currentPage();
+    if (page == null) updatePreview();
+    else if (page !== filePages.get(node).page) draw(page);
+  });
 
   function draw(page) {
     const open = page != null;
-    if (open) filePages.set(node, page);
-    else filePages.delete(node);
-    const start = open ? page * size : 0;
-    const shown = paths.slice(start, start + (open ? size : limit));
-    list.replaceChildren(...shown.map(link));
-    if (!open) {
-      // A file selected from the rail may be outside the first three.
-      // Reuse one fixed slot instead of rebuilding the buttons on hover.
-      const slot = list.lastElementChild;
-      slot.classList.add('file-slot');
-      const reveal = path => {
-        if (path !== slot.dataset.path && !shown.slice(0, -1).includes(path) && paths.includes(path)) labelFile(slot, path);
-      };
-      foldedSlots.set(slot, reveal);
-      reveal(paths.includes(activePath) ? activePath : node.path);
-    }
     root.classList.toggle('expanded', open);
     more.setAttribute('aria-expanded', open);
-    more.textContent = open ? tr('收起', 'Show less') : '+' + (paths.length - limit);
-    more.title = open ? more.textContent : tr('查看全部 ', 'Show all ') + fileCount(paths.length);
+    more.title = (open ? tr('收起 ', 'Hide ') : tr('展开 ', 'Show ')) + fileCount(paths.length);
     more.setAttribute('aria-label', more.title);
     pages.hidden = !open || paths.length <= size;
+    if (!open) {
+      filePages.delete(node);
+      updatePreview();
+      list.replaceChildren(preview);
+      return;
+    }
+    filePages.set(node, { page, path: activePath });
+    const start = page * size;
+    const shown = paths.slice(start, start + size);
+    list.replaceChildren(...shown.map(link));
     count.textContent = `${start + 1}–${start + shown.length} / ${paths.length}`;
     prev.disabled = !start;
     next.disabled = start + size >= paths.length;
   }
-  draw(filePages.get(node));
+  draw(currentPage());
   return root;
 }
 
-// Updating only the drill affordance leaves the selected text and the
-// question composer in place as background requests finish.
-export function topicProgress(list, tree) {
+// Jump to the child's own source range without opening a deeper, possibly
+// billable level. The server chooses the representative file of a sample.
+function subtopics(groups, openReference) {
+  const rows = element('div', 'topic-subtopics');
+  for (const child of groups) {
+    const button = element('button', 'topic-subitem');
+    button.dataset.node = child.id;
+    button.append(element('span', 'sub-title', child.title));
+    const path = child.path;
+    const file = Math.max(0, child.paths?.indexOf(path) ?? 0);
+    const range = child.ranges?.[file]?.[0];
+    const old = range?.[0] ?? child.old;
+    const added = range?.[2] ?? child.new;
+    const line = added || old;
+    button.title = child.impact + '\n' + path + (line ? ':' + line : '');
+    button.onclick = () => openReference(child, { path, file, page: 0, old, new: added, end: range?.[3] });
+    rows.append(button);
+  }
+  return rows;
+}
+
+// Insert newly available children without replacing the selected text or
+// the question composer as background requests finish.
+export function topicProgress(list, tree, openReference = null) {
   tree.current.groups.forEach((node, index) => {
     if (node.outdated) return;
     const row = list.children[index];
@@ -134,6 +168,10 @@ export function topicProgress(list, tree) {
     if (node.expandable) arrow.replaceChildren(icon(active ? 'refresh' : 'right'));
     drill.title = !node.expandable ? t('Source') : node.groups || tree.local ? tr('查看子主题', 'Show subtopics') :
       tr('展开并总结这一组', 'Summarize this group');
+    if (node.partial) drill.title += tr(' · 仅含抽样片段', ' · Sampled excerpts only');
+    if (openReference && tree.trail.length === 1 && node.groups?.length && !row.querySelector('.topic-subtopics')) {
+      row.querySelector('.impact').after(subtopics(node.groups, openReference));
+    }
     row.querySelector('.topic-error')?.remove();
     if (node.error) row.append(element('span', 'topic-error', node.error));
   });
@@ -141,7 +179,7 @@ export function topicProgress(list, tree) {
 
 // The model only supplies plain text. Paths, counts and source navigation
 // are derived from the local repository and never interpreted as markup.
-export function topics(tree, read, related, singleDocument = false) {
+export function topics(tree, read, related, singleDocument = false, openReference = null) {
   const list = element('ul', 'topics');
   tree.current.groups.forEach(node => {
     const row = element('li', 'topic');
@@ -158,29 +196,24 @@ export function topics(tree, read, related, singleDocument = false) {
     const drill = element('button', 'drill');
     const next = node.expandable;
     const text = element('span', 'topic-copy');
-    text.append(element('b', '', node.title), element('span', 'impact', node.impact));
+    text.append(element('b', '', node.title));
     drill.append(text, element('i'));
     drill.onclick = () => next ? tree.visit(node) : read(node);
     const meta = element('div', 'topic-meta');
-    if (!singleDocument) meta.append(topicFiles(node, paths, read));
-    if (!node.incomplete && !node.reading) meta.append(stats(node.added, node.deleted));
+    meta.append(topicFiles(node, paths, read));
     if (!node.incomplete && node.reading && node.lines && !node.paper?.page) {
       meta.append(element('span', 'line-count', singleDocument ? readingLocation(node) : lineCount(node.lines)));
     }
-    if (node.partial) {
-      const sample = element('span', 'sample', tr('抽样', 'Sampled'));
-      sample.title = tr('仅总结了抽样片段，点原文查看完整内容。', 'Only excerpts were summarized. Open Source for the full text.');
-      meta.append(sample);
-    }
-    const source = element('button', 'source', t('Source'));
-    source.prepend(icon('code'));
-    source.title = tr('在本机查看原文，不消耗 token', 'View source locally without using tokens');
+    const source = element('button', 'source');
+    source.append(icon('code'));
+    source.title = tr('查看原文', 'View source');
+    source.setAttribute('aria-label', source.title);
     source.onclick = () => read(node, paths.includes(activePath) ? paths.indexOf(activePath) : undefined);
     meta.append(element('span', 'spacer'), source);
-    row.append(drill, meta);
+    row.append(drill, meta, element('span', 'impact', node.impact));
     list.append(row);
   });
-  topicProgress(list, tree);
+  topicProgress(list, tree, openReference);
   return list;
 }
 

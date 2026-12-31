@@ -39,6 +39,8 @@ type summarySession struct {
 	providerID      string
 	savedID         string
 	disk            *topicCache
+	twoLevels       bool
+	startup         bool
 	fullReview      bool
 	contextTokens   int
 	direct          *directReview
@@ -79,6 +81,7 @@ type topic struct {
 	Paths  []string   `json:"paths,omitempty"`
 	Ranges [][][4]int `json:"ranges,omitempty"`
 	Paper  *paperCard `json:"paper,omitempty"`
+	Groups []topic    `json:"groups,omitempty"`
 }
 
 const sessionLifetime = 30 * time.Minute
@@ -142,6 +145,15 @@ type summaryConfig struct {
 	Paper         bool   `json:"paper"`
 	ContextTokens int    `json:"contextTokens"`
 	Persist       bool   `json:"persist"`
+	TwoLevels     bool   `json:"twoLevels"`
+	Startup       bool   `json:"startup"`
+}
+
+// An automatic request may only use the saved model for a quick, cached
+// review of the open source. It cannot reuse temporary credentials.
+func (q summaryConfig) validStartup(kind string) bool {
+	return q.TwoLevels && q.Persist && q.SavedID != "" && q.Key == "" && q.Session == "" &&
+		(q.Path == "" || kind == "document")
 }
 
 // startSummary only authorizes a scope. No model request is made here.
@@ -152,6 +164,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	v := a.views[q.Mode]
 	if v == nil || q.Paper && a.repo.Kind != "document" || (q.Lang != "zh" && q.Lang != "en") || q.Tag == "" || !q.validContext() ||
+		q.TwoLevels && q.Full || q.Startup && !q.validStartup(a.repo.Kind) ||
 		(q.Session != "" && q.modelSettings != (modelSettings{})) {
 		fail(w, http.StatusBadRequest, "invalid AI settings")
 		return
@@ -196,7 +209,11 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		ss.remove(q.Session)
 	} else {
 		if q.SavedID != "" {
-			if err := q.restore(); err != nil {
+			restore := q.restore
+			if q.Startup {
+				restore = q.restoreStartup
+			}
+			if err := restore(); err != nil {
 				profileFailure(w, err)
 				return
 			}
@@ -241,7 +258,7 @@ func summaryScope(files map[string]review.File, path string) (outline.Scope, int
 }
 
 func (q summaryConfig) newSession(scope outline.Scope, revision string, skipped int) *summarySession {
-	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, paper: q.Paper,
+	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, paper: q.Paper, twoLevels: q.TwoLevels, startup: q.Startup,
 		path: q.Path, revision: revision, fullReview: q.Full, contextTokens: q.ContextTokens, skipped: skipped}
 	s.root = &summaryNode{scope: scope, expandable: true}
 	s.nodes = map[string]*summaryNode{"root": s.root}
@@ -469,7 +486,11 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		summaryError(w, review.ErrStale)
 		return
 	}
-	result, cached, err := s.quickResult(ctx, input, q.CacheOnly)
+	result, cached, err := s.quickResult(ctx, node, input, q.CacheOnly)
+	if errors.Is(err, errStartupDisabled) {
+		fail(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if err != nil {
 		sendJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "usage": result.Usage, "requested": true})
 		return
@@ -483,7 +504,7 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		return
 	}
 	s.mu.Lock()
-	s.quickTopics(node, input.plan, result.Groups)
+	s.quickTopics(node, input.plan, result)
 	s.mu.Unlock()
 	if node == s.root && !q.CacheOnly {
 		s.rememberReview(ctx)
@@ -491,23 +512,41 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 	sendJSON(w, http.StatusOK, map[string]any{"groups": node.groups, "usage": result.Usage, "cached": cached, "cacheWarning": s.cacheWarning()})
 }
 
-func (s *summarySession) quickTopics(node *summaryNode, plan outline.Plan, groups []provider.Group) {
+// Bind both levels to the same root sample. IDs and citation offsets are
+// relative to that sample, not to the position within the parent topic.
+func (s *summarySession) quickTopics(node *summaryNode, plan outline.Plan, result provider.Result) {
+	groups := result.Groups
+	if len(result.Topics) != 0 {
+		groups = result.Topics
+	}
 	for _, g := range groups {
-		scope, detail := plan.Combine(g.IDs)
-		id := rand.Text()
-		depth := node.depth + 1
-		detail.Expandable = detail.Expandable && depth < maxTopicDepth && len(plan) > 1
-		s.nodes[id] = &summaryNode{scope: scope, depth: depth, expandable: detail.Expandable, title: g.Title, impact: g.Impact}
-		group := topic{Detail: detail, ID: id, Title: g.Title, Impact: g.Impact}
-		group.locate([]outline.Scope{scope})
-		if s.paper {
-			s.cite(&group, mapLinks(g, len(plan), func(id int) outline.Scope {
-				single, _ := plan.Combine([]int{id})
-				return single
-			}))
+		group := s.quickTopic(plan, g, node.depth+1)
+		if len(result.Topics) != 0 {
+			for _, id := range g.IDs {
+				group.Groups = append(group.Groups, s.quickTopic(plan, result.Groups[id-1], node.depth+2))
+			}
+			parent := s.nodes[group.ID]
+			parent.groups = group.Groups
+			parent.expandable, group.Expandable = true, true
 		}
 		node.groups = append(node.groups, group)
 	}
+}
+
+func (s *summarySession) quickTopic(plan outline.Plan, g provider.Group, depth int) topic {
+	scope, detail := plan.Combine(g.IDs)
+	id := rand.Text()
+	detail.Expandable = detail.Expandable && depth < maxTopicDepth && len(plan) > 1
+	s.nodes[id] = &summaryNode{scope: scope, depth: depth, expandable: detail.Expandable, title: g.Title, impact: g.Impact}
+	group := topic{Detail: detail, ID: id, Title: g.Title, Impact: g.Impact}
+	group.locate([]outline.Scope{scope})
+	if s.paper {
+		s.cite(&group, mapLinks(g, len(plan), func(id int) outline.Scope {
+			single, _ := plan.Combine([]int{id})
+			return single
+		}))
+	}
+	return group
 }
 
 func summaryError(w http.ResponseWriter, err error) {

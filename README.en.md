@@ -57,7 +57,7 @@ Place options before paths. The standalone viewer needs no Go installation, Node
 
 Click the folder icon at the top left to choose a file or folder, or paste a public GitHub PR link. Starting outside a worktree without arguments opens the same chooser. Select **Compare two versions**, then choose the earlier and later versions in order. Imports are read-only. Use the back arrow to return to the original workspace.
 
-At desktop widths, the topic panel opens alongside the text or diff when a source has readable content. Narrow windows and empty workspaces load it on demand. Use **Review by topic** to show or hide the panel. Opening a source, loading cached topics and browsing text make no model requests.
+At desktop widths, the topic panel opens alongside the text or diff when a source has readable content. With **Summarize on open** enabled, narrow windows show it too. Use **Review by topic** to show or hide the panel. Loading cached topics and browsing text make no model requests.
 
 | Source | Command | What you see |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ This example uses a fictional paper and a mock model. Single documents keep extr
 
 ## Trace a paper's claims to the experiments
 
-When you open a single document, Diffrail looks for clues such as an abstract, methods, results and citations. It automatically checks **Paper mode** for likely English or Chinese research papers. You can check or clear the box to correct the result for this document in the current tab. Detection runs locally. If no matching cache exists, you still start generation manually.
+When you open a single document, Diffrail checks for an abstract, methods, results and citations. It automatically organizes English and Chinese research papers by claim, linking each claim to methods, evidence and limitations. Other documents follow their own structure. Detection runs locally without a model request. Summary generation follows your startup preference.
 
 For a claim like “A smaller model speeds up inference,” expand **Evidence & sources** to check the method, measurements and limitations. Was the speedup measured on a single device or at a specific batch size? Several claims can cite the same table. Click a note for the extracted text or a page number for the original PDF.
 
@@ -104,13 +104,17 @@ In a local DSH Web session, click the Diffrail icon in the Files sidebar. The pl
 
 In the topic panel, enter an OpenAI-compatible Chat Completions base URL, model name and your API key. The model must support JSON mode. Enter a base such as `https://api.openai.com/v1` or a full endpoint ending in `/chat/completions`. Remote providers require HTTPS and a key. Loopback services can use HTTP and an empty key.
 
-**Remember model settings on Windows**　Click **Save locally** after filling in the fields. Next time you open **Review by topic**, Diffrail restores the URL and model and shows **Saved** in the empty key field. You can switch models at the same endpoint. Changing the endpoint requires entering a new key. To use new settings once, generate without saving. Saving and restoring make no model requests.
+**Summarize on open (Windows)** is checked on first setup. Click **Save locally & enable auto summaries** to apply it the next time you open any source. A cache hit immediately shows topics and subtopics. Click a subtopic to jump to its source. On a miss, a local outline shows files, functions or sections while Diffrail sends filenames and samples to the configured model in at most one request. Charges may apply. Topics are cached locally as plain text. Retry failed requests manually.
+
+Turn it off in the welcome screen settings or **AI settings** before opening sensitive content. It stays off until you enable it. Changing the endpoint, model or key requires a new choice. Continuous updates, full reviews, figure reading and Q&A have separate controls.
+
+**Remember model settings on Windows**　After you save settings, the next time you open **Review by topic**, Diffrail restores the URL and model and shows **Saved** in the empty key field. You can switch models at the same endpoint. Changing the endpoint requires entering a new key. To use new settings once, generate without saving. Saving and restoring settings make no model requests.
 
 The standalone viewer and viewers launched by DSH share one profile per Windows account. Diffrail encrypts the profile with [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) in `%LOCALAPPDATA%\Diffrail\model.dpapi`. Other programs running as the same user may be able to decrypt it. Use temporary settings on shared accounts. **Delete saved settings** removes the profile and keeps cached topics. Other operating systems use temporary settings only.
 
 Choose **Current file** or **All changes**. The latter includes files hidden by filters. Expect two to four topics, or one for a single block. At every level, summaries lead with the problem and explain who is affected and when. For example, “Prevent duplicate orders on timeout” could explain that retries keep the same request ID so the server can recognize a repeat order. When the goal is unclear, summaries stick to observable behavior.
 
-Hover over a changed line to highlight its topic. Pause over a topic to bring its code into view. In the topic panel, turn the wheel one notch to move to the next or previous available topic. Click a title to drill down up to four levels. The breadcrumb takes you back to any ancestor.
+Hover over a changed line or turn the wheel in the topic panel to switch topics. Only the current topic shows its summary and subtopics. It stays open when the pointer leaves. Click a filename or subtopic to jump to the source. Click a title to drill down up to four levels. Use the breadcrumb to go back.
 
 **Explain selection** — Drag across text in code, a document, a topic card or a paper citation. Selecting and copying stay local. Click the small icon beside the selection or press `Alt+E` to request an explanation, even before generating a summary. Press `Esc` to dismiss or stop. Select up to 256 characters within one line or card field. Diffrail checks for sensitive content locally and sends the selection plus up to 768 characters of context to the configured model. Inspect the text first as masking can miss secrets.
 
@@ -120,15 +124,15 @@ Explanations allow up to 256 output tokens. The pop-up shows usage separately fr
 
 **Check.** Expand the list above the topics to inspect changes to permissions, authentication and input checks, destructive database operations or disabled security checks. Each entry links to its source. Quick sample checks even unsampled changes locally. Smart overview and Every block show results at the estimate stage. These rules operate within individual blocks, skip common documentation, test and fixture paths, and list up to 32,768 matches. Check the code for missed cases and false positives, especially across blocks. Grouping hints and local checks add no model calls.
 
-**Ask about a topic.** Click **Ask** on a card. Enter sends up to 500 characters and Shift+Enter inserts a line break. Each request includes the question, the topic title and impact, at most one previous exchange for that topic, and up to four masked excerpts. Diffrail checks up to eight files, prioritizing filenames and keywords. Excerpts and labels together fit in 4 KiB. For broad topics, name the file or open a subtopic first. Click a citation to jump to the source.
+**Ask about a topic.** Click the question bubble next to the file links. Enter sends up to 500 characters and Shift+Enter inserts a line break. Each request includes the question, the topic title and impact, at most one previous exchange for that topic, and up to four masked excerpts. Diffrail checks up to eight files, prioritizing filenames and keywords. Excerpts and labels together fit in 4 KiB. For broad topics, name the file or open a subtopic first. Click a citation to jump to the source.
 
 Only sending a question calls the model, with up to 512 output tokens. The meter below the input tracks Q&A separately. The overview and tree budgets do not cover questions. You can stop an in-flight request, which may still be billed. Repeated questions in the same topic reuse answers from the most recent 64 successful exchanges in memory. Rebuilding the tree or ending the session clears these exchanges. They stay out of the disk cache.
 
-**Follow a topic across files.** Click a filename on the card to jump to its lines in the code pane. The active file is highlighted. Click `+N` to reveal more than three files, with pagination after nine. **Source** shows the original lines together. On narrow screens, a filename opens its source directly. Moving between files, going back and checking the source use local data only.
+**Follow a topic across files.** Click the filename below a title to jump to its lines. For topics spanning several files, click the file count to see up to nine paths per page. Switching topics closes the previous list. Click `</>` to see the original lines together. On narrow screens, a filename opens its source directly. Moving between files, going back and viewing source use local data only.
 
 | Mode | When requests run |
 | --- | --- |
-| Quick sample · Prefetch one level (default) | Click **Generate summary** to see the current level first. Diffrail then prepares its children sequentially, up to four extra requests per level. Deeper prefetching waits until you open a child. Each request uses up to 12 candidates and may miss changes |
+| Quick sample · Two levels (default) | One request generates both levels. A single candidate gets one summary. Drilling into a topic can prefetch the next level with up to four extra requests. Each request uses up to 12 candidates and may miss changes |
 | Quick sample · On demand | **Generate summary** makes an initial request. Opening a new branch may make another. Switching to this mode stops background prefetching |
 | Smart overview | **Estimate usage** checks locally whether everything fits in one request. Confirm to generate an overview and expand topics on demand. Larger inputs use the Every block workflow |
 | Every block | **Estimate usage** scans locally. Set an optional budget and click **Summarize every block**. Once the tree is ready, you can open any topic without another model request. Page through the remaining blocks at level four |
@@ -149,9 +153,9 @@ When a smart overview is incomplete, the next attempt reuses unambiguous topic s
 
 Optional **Auto-update** sends fresh changes after about three quiet seconds with the panel visible. It can incur additional charges. If an overview grows too large for a single request, Diffrail pauses for you to confirm the batch estimate before sending more requests. Closing the panel disables auto-update. The comparison follows HEAD. When a branch advances, a notice lists previously changed paths affected by the net commit diff. A history lookup timeout skips the notice.
 
-**Reuse topics across sessions.** By default, summaries stay in memory. Opt in during setup to save quick groups, smart overviews and their expanded branches, completed trees and content fingerprints in `diffrail-topics` under your user cache directory (`%LOCALAPPDATA%\diffrail-topics` on Windows). Entries have no fixed expiry. When a write exceeds 128 MiB or 2,048 entries, Diffrail removes the oldest entries by modification time. Existing summaries survive upgrades. Updated prompts apply to newly generated summaries.
+**Cache this review locally.** Automatic summaries use the disk cache. With temporary settings, summaries stay in memory by default. Check this option to save quick groups, smart overviews and their expanded branches, completed trees and content fingerprints in `diffrail-topics` under your user cache directory (`%LOCALAPPDATA%\diffrail-topics` on Windows). Entries have no fixed expiry. When a write exceeds 128 MiB or 2,048 entries, Diffrail removes the oldest entries by modification time. Existing summaries survive upgrades. Updated prompts apply to newly generated summaries.
 
-If you also saved your model settings on Windows, the panel checks the local cache when it opens automatically. It shows the most recent review of the entire source or the active file matching the endpoint, model, source, comparison, language and content. If nothing matches, click **Generate summary** to start. In a restored tree, click **Generate this topic** for a missing branch. Other branches continue to use only the local cache.
+If you saved model settings on Windows, the panel checks for a match on endpoint, model, source, comparison, language and content. Automatic startup looks for the first two levels of the whole source. With automatic generation off, the latest matching single-file review is eligible too. Click **Generate summary** if nothing matches. In a restored tree, click **Generate this topic** for a missing branch. Other branches continue to use only the local cache.
 
 **Privacy.** Keys stay in memory by default and go only to the selected provider when you run a review. Reloading, changing language, quitting or 30 idle minutes ends the session. Ending a session or clearing the topic cache keeps any settings you explicitly saved. The topic cache excludes keys and raw inputs. Summaries are plain text and can contain sensitive details. **Clear disk cache** removes all Diffrail topics saved under your user account.
 
@@ -178,7 +182,7 @@ Saving checks the on-disk contents, writes a temporary file in the same director
 
 - The editor accepts regular UTF-8 files up to 2 MiB and preserves the original BOM and LF or CRLF convention. Mixed endings, links and binary files are excluded.
 - File lists over 300 rows (including folders) and patches over 1,200 display rows render only the area around the viewport. Above 4 MiB or 100,000 patch lines per file, choose **Browse changed lines** to page through additions and deletions locally. Jump to a page or go straight to the end. Each page has up to 64 records, with very long lines split into fragments. The file list omits counts for oversized untracked files. Very large changes may still hit Git timeouts.
-- Open trusted checkouts only. The server binds to `127.0.0.1` with a fresh access token per launch. Keep the full URL private. Assets are bundled and model calls are off by default. Git may still run configured filters.
+- Open trusted checkouts only. The server binds to `127.0.0.1` with a fresh access token per launch. Keep the full URL private. All assets are bundled. With **Summarize on open** enabled, opening a source may send samples to the provider and incur charges. Git may still run configured filters.
 
 ## Build and test
 
@@ -203,6 +207,7 @@ node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs t
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
 node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs tests/profile.cjs
 node --test tests/rail.cjs tests/lazy.cjs tests/smart.cjs tests/paper.cjs tests/startup.cjs tests/explain.cjs
+node --test tests/startup-outline.test.mjs tests/auto-start.cjs
 ```
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

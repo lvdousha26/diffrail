@@ -1,9 +1,7 @@
 /* Imported diffs preserve their original context. A single document has
    physical line numbers but no second revision or diff markers. */
 .static-source #options label:has(#context), .static-source #edit,
-.static-source #hints > span:has([data-t="Edit"]), .reading #layout,
-.reading .hunk-nav, .reading .hunk-nav + .divider,
-.reading #hints > span:has([data-t="Hunks"]), .reading .topic-meta .stats { display: none }
+.reading #layout, .reading .hunk-nav, .reading .hunk-nav + .divider { display: none }
 
 .reading .rows { margin-block: 10px 22px }
 .reading .cell.read-line, .reading .source-line.read-line {
@@ -30,9 +28,6 @@
 .page-number { font: 12px var(--sans); color: var(--muted); padding-right: 10px; white-space: nowrap }
 
 #pdf-open { color: var(--accent); padding-inline: 6px; gap: 3px }
-.paper-option { display: flex; align-items: start; gap: 9px; margin: 0 0 17px; cursor: pointer }
-#summary #ai-paper { width: 15px; height: 15px; margin: 3px 0 0; padding: 0; accent-color: var(--accent); flex: none; cursor: pointer }
-.paper-option span span { display: block; color: var(--muted); font-size: 12px }
 .topic:has(.paper-links) { --zoom: 1.02 }
 .paper-toggle, .paper-pdf {
   height: 27px; gap: 4px; padding: 0 6px; font-size: 12.5px; font-variant-numeric: tabular-nums;

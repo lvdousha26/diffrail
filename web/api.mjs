@@ -49,7 +49,7 @@ export async function list(mode, tag, force, signal, initial = false) {
   const headers = tag && !force ? { 'If-None-Match': tag } : {};
   const res = await request('files?mode=' + mode + (force ? '&force=1' : '') + (initial ? '&initial=1' : ''), { headers, signal });
   if (res.status === 304) return null;
-  return { ...await res.json(), tag: res.headers.get('ETag') };
+  return { ...await res.json(), tag: res.headers.get('ETag'), startup: res.headers.get('X-Diffrail-Startup') === '1' };
 }
 
 export async function post(endpoint, body, signal) {

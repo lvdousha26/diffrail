@@ -50,15 +50,17 @@ export function icon(name) {
 }
 
 const zh = {
+  'Summarize on open': '打开时自动总结',
+  'For all sources, load two levels from the local cache. On a miss, send filenames and samples to the model. Charges may apply. Topics are cached in plain text.': '所有来源优先显示本机缓存的两层摘要。未命中时发送文件名和抽样片段给模型，可能计费。摘要以明文缓存在本机。',
+  'automatic review disabled': '自动总结已关闭。可手动生成。',
   'Explain selection': '划词解释', 'invalid selection': '无法解释这段选区，请重新选择。',
   'sensitive selection': '选区或文件可能含敏感信息，未发送给模型。',
   'selection outside review': '选区不在当前审阅范围内。',
-  'Open original PDF': '查看原版 PDF', 'Paper mode': '论文模式',
-  'Link claims to methods, evidence and limitations across sections.': '跨章节关联论点、方法、实验证据和局限。',
+  'Open original PDF': '查看原版 PDF',
   'invalid topic question': '无法发送，请检查问题长度和敏感信息。',
   'question in progress': '上一条追问仍在处理，请稍后再试。',
   'unknown summary': '找不到这个主题，请重新生成。',
-  'Reuse topics across sessions': '跨会话复用主题', 'Clear disk cache': '清除磁盘缓存',
+  'Cache this review locally': '缓存本次摘要', 'Clear disk cache': '清除磁盘缓存',
   'Saves summaries locally as plain text. They may contain sensitive details.': '开启后以明文保存摘要，可能包含敏感细节。',
   'topic cache unavailable': '本机主题缓存不可用',
   'Review by topic': '按主题查看', 'AI settings': 'AI 设置', Back: '返回', 'On demand': '按需', 'Prefetch one level': '预取一层',
@@ -70,9 +72,8 @@ const zh = {
   'Choose a file or drop it here': '选择文件或拖到这里', 'Choose a folder': '选择文件夹',
   'Read a project without Git history': '直接阅读项目内容，无需 Git 历史',
   'Public pull request': '公开的 GitHub PR 链接',
-  'Only GitHub is contacted. For private reviews, open a local .diff or .patch.': '仅读取 GitHub 公开内容。私有改动可打开本地 .diff 或 .patch 文件。',
-  'Read only · Summaries are opt-in': '只读打开，主动生成时才调用模型',
-  'For live Git review, start Diffrail in a working tree or drop a repository on the executable.': '在 Git 工作区启动 Diffrail，或把仓库文件夹拖到程序图标上，即可实时查看改动。',
+  'For private PRs, open a local .diff or .patch file.': '私有 PR 请打开本地 .diff 或 .patch 文件。',
+  'Read only · Auto summaries may send samples to AI': '只读打开 · 自动总结可能向模型发送片段',
   'Loading text…': '正在读取原文…', 'source expired': '内容已过期，请重新打开。',
   'invalid GitHub pull request URL': '请输入有效的 GitHub PR 链接。', 'public GitHub pull request not found': '没有找到这个公开 PR。',
   'GitHub rate limit reached': '已达到 GitHub 匿名访问频率限制，请稍后再试或打开本地补丁。',
@@ -129,7 +130,7 @@ const zh = {
   'Working tree': '工作区', 'Working file': '工作区文件', Index: '暂存区', 'Empty tree': '空目录树',
   'File changed on disk. Your draft is still here.': '磁盘文件已更改，草稿已保留。请先复制草稿再重新载入。',
   'Copy draft': '复制草稿', 'Draft copied': '草稿已复制', Reload: '重新载入',
-  Files: '文件', Hunks: '改动块', Review: '标为已读', 'Keyboard shortcuts': '键盘快捷键',
+  Files: '文件', 'Keyboard shortcuts': '键盘快捷键',
   'Next / previous file': '下一个或上一个文件', 'Next / previous hunk': '下一处或上一处改动',
   'Toggle split view': '切换并排与统一视图', 'Next unread file': '下一个未读文件',
   'Close or cancel': '关闭或取消', 'Save edits': '保存修改', 'Saved': '已保存',
@@ -181,7 +182,7 @@ export function setupUI() {
   for (const node of document.querySelectorAll('[data-tip]')) {
     const label = t(node.dataset.tip);
     node.setAttribute('aria-label', label);
-    if (node.matches('button,select')) {
+    if (node.matches('button,select,[role="img"]')) {
       node.title = label + (node.dataset.key ? '  (' + node.dataset.key + ')' : '');
     }
   }

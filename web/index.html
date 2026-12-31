@@ -8,6 +8,7 @@
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="summary.css">
+  <link rel="stylesheet" href="startup-outline.css">
   <link rel="stylesheet" href="ask.css">
   <link rel="stylesheet" href="risks.css">
   <link rel="stylesheet" href="commits.css">
@@ -18,12 +19,12 @@
 <body>
   <header id="top">
     <div class="brand"><img width="26" height="26" src="mark.svg" alt=""><b>Diffrail</b></div>
-    <button id="open-source" class="square" data-icon="folder" data-tip="Open source"></button>
+    <button id="open-source" data-tip="Open source"><i data-icon="folder"></i><span data-t="Open"></span></button>
     <button id="return-source" class="square" data-icon="left" data-tip="Return to original workspace" hidden></button>
     <i class="divider"></i>
     <div class="repo"><i data-icon="repo"></i><b id="repo"></b></div>
     <div class="branch"><i data-icon="branch"></i><span id="branch"></span></div>
-    <span id="read-only" data-t="Read only" hidden></span>
+    <i id="read-only" role="img" data-icon="lock" data-tip="Read only" hidden></i>
     <div class="spacer"></div>
     <button id="live" class="quiet" data-tip="Auto-refresh" aria-pressed="true"><i class="light"></i><span data-t="Live"></span></button>
     <button id="refresh" class="square" data-icon="refresh" data-tip="Refresh" data-key="R"></button>
@@ -46,6 +47,7 @@
         <option value="auto" data-t="Browser default"></option>
         <option value="en">English</option><option value="zh">简体中文</option>
       </select></label>
+      <label id="welcome-startup" hidden><span data-t="Summarize on open"></span><input type="checkbox" autocomplete="off"></label>
       <button id="ai-settings"><i data-icon="outline"></i><span data-t="AI settings"></span><i data-icon="right"></i></button>
     </div>
   </header>
@@ -125,14 +127,6 @@
         <textarea id="text" data-tip="Working file" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
         <div class="editor-footer"><span id="caret"></span><span id="eol"></span></div>
       </section>
-      <footer id="hints">
-        <span><kbd>J</kbd><kbd>K</kbd><span data-t="Files"></span></span>
-        <span><kbd>N</kbd><kbd>P</kbd><span data-t="Hunks"></span></span>
-        <span><kbd>V</kbd><span data-t="Review"></span></span>
-        <span><kbd>E</kbd><span data-t="Edit"></span></span>
-        <div class="spacer"></div>
-        <button id="shortcut-help"><kbd>?</kbd><span data-t="Shortcuts"></span></button>
-      </footer>
     </main>
     <aside id="summary" aria-labelledby="ai-title" hidden>
       <div class="ai-head">
@@ -155,12 +149,9 @@
           <button id="ai-update" class="bordered" data-t="Update changes"></button>
         </div>
         <nav id="ai-trail" data-tip="Review history" hidden></nav>
+        <section id="startup-outline" hidden></section>
         <section id="ai-setup">
-          <label class="paper-option" hidden>
-            <input id="ai-paper" type="checkbox" autocomplete="off" aria-labelledby="paper-label" aria-describedby="paper-hint">
-            <span><b id="paper-label" data-t="Paper mode"></b><span id="paper-hint" data-t="Link claims to methods, evidence and limitations across sections."></span></span>
-          </label>
-          <div class="ai-field">
+          <div class="ai-field ai-option-row">
             <b id="ai-method-label" data-t="Review method"></b>
             <div class="switch" id="ai-method" role="group" aria-labelledby="ai-method-label">
               <button id="ai-quick" data-t="Quick sample" aria-pressed="true"></button>
@@ -169,7 +160,7 @@
             </div>
           </div>
           <p id="ai-cost"></p>
-          <div class="ai-field">
+          <div class="ai-field ai-option-row">
             <b data-t="Scope"></b>
             <div class="switch">
               <button id="ai-all" data-t="All changes"></button>
@@ -180,30 +171,32 @@
           <label class="ai-field"><b data-t="API base URL"></b>
             <input type="url" id="ai-base" value="https://api.openai.com/v1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="2048">
           </label>
-          <div class="ai-model-row">
-            <label class="ai-field"><b data-t="Model"></b>
-              <input id="ai-model" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="256">
-            </label>
-            <label class="ai-field" hidden><b data-t="Context window"></b>
-              <select id="ai-context">
-                <option value="8192">8K</option>
-                <option value="16384">16K</option>
-                <option value="32768">32K</option>
-                <option value="65536" selected>64K</option>
-                <option value="131072">128K</option>
-              </select>
-            </label>
-          </div>
+          <label class="ai-field"><b data-t="Model"></b>
+            <input id="ai-model" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="256">
+          </label>
+          <label class="ai-field" hidden><b data-t="Context window"></b>
+            <select id="ai-context">
+              <option value="8192">8K</option>
+              <option value="16384">16K</option>
+              <option value="32768">32K</option>
+              <option value="65536" selected>64K</option>
+              <option value="131072">128K</option>
+            </select>
+          </label>
           <label class="ai-field"><b>API Key</b>
             <input type="password" id="ai-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="4096" aria-describedby="ai-key-note">
           </label>
+          <section id="ai-startup-option" hidden>
+            <label><input type="checkbox" id="ai-auto-open" autocomplete="off" aria-describedby="ai-startup-note"><span data-t="Summarize on open"></span></label>
+            <p id="ai-startup-note" class="ai-note" data-t="For all sources, load two levels from the local cache. On a miss, send filenames and samples to the model. Charges may apply. Topics are cached in plain text."></p>
+          </section>
           <div id="ai-profile-actions" hidden>
-            <button id="ai-save-profile" class="bordered" data-t="Save locally"></button>
+            <button id="ai-save-profile" class="bordered" data-t="Save locally" aria-describedby="ai-startup-note"></button>
             <button id="ai-delete-profile" data-t="Delete saved settings" hidden></button>
           </div>
           <p class="ai-note"><i data-icon="lock"></i><span id="ai-key-note" data-t="The key stays in memory and expires after 30 minutes of inactivity."></span></p>
           <div class="ai-cache">
-            <label><input type="checkbox" id="ai-persist" autocomplete="off" aria-describedby="ai-cache-note"><span data-t="Reuse topics across sessions"></span></label>
+            <label><input type="checkbox" id="ai-persist" autocomplete="off" aria-describedby="ai-cache-note"><span data-t="Cache this review locally"></span></label>
             <button id="ai-clear-cache" data-t="Clear disk cache"></button>
           </div>
           <p id="ai-cache-note" class="ai-note" data-t="Saves summaries locally as plain text. They may contain sensitive details."></p>
@@ -261,14 +254,13 @@
       <div id="pull-source" hidden>
         <label for="pr-url" data-t="Public pull request"></label>
         <input id="pr-url" type="url" maxlength="4096" placeholder="https://github.com/owner/repo/pull/123" autocomplete="off" spellcheck="false">
-        <p data-t="Only GitHub is contacted. For private reviews, open a local .diff or .patch."></p>
+        <p data-t="For private PRs, open a local .diff or .patch file."></p>
       </div>
       <div id="open-error" role="alert" hidden></div>
       <div class="source-actions">
-        <p><i data-icon="lock"></i><span data-t="Read only · Summaries are opt-in"></span></p>
+        <p><i data-icon="lock"></i><span data-t="Read only · Auto summaries may send samples to AI"></span></p>
         <button class="solid" id="load-source" data-t="Open"></button>
       </div>
-      <p id="source-cli" data-t="For live Git review, start Diffrail in a working tree or drop a repository on the executable."></p>
     </section>
   </dialog>
   <dialog id="help" aria-labelledby="help-title">
