@@ -37,6 +37,8 @@ type Job struct {
 	scan
 	ContextTokens int
 	client        *provider.Client
+	paper         bool
+	finalMerge    bool
 	memo          *Memo
 	lang          string
 	path          string
@@ -50,6 +52,7 @@ type Job struct {
 
 func New(client *provider.Client, lang string, skipped int, memo *Memo, path ...string) *Job {
 	j := &Job{client: client, lang: lang, memo: memo, Progress: Progress{Skipped: skipped}}
+	j.paper = client != nil && client.Paper()
 	if len(path) != 0 {
 		j.path = path[0]
 	}
@@ -88,7 +91,7 @@ func (j *Job) prepare() error {
 		j.Phase, j.NextCost = "blocks", j.queue[0].cost
 		return nil
 	}
-	for len(j.level) > 4 {
+	for len(j.level) > 4 || j.finalMerge && j.Strategy == "batch" {
 		items, key := j.mergeInput()
 		if groups := j.memo.get(key); groups != nil {
 			j.combine(groups, len(items))
@@ -122,9 +125,10 @@ func (j *Progress) Account(u *provider.Usage, cost int) {
 	j.Spent += u.Total
 }
 
-// Up to four blocks already form a complete tree without parent topics.
+// Even a short paper may need a claim and a table in separate sections
+// to cite each other. Ask for parent links in the same leaf request.
 func (j *Job) treeRequest() bool {
-	return j.Strategy == "tree" && j.Total > 4
+	return j.Strategy == "tree" && (j.Total > 4 || j.paper && j.Total > 1)
 }
 
 const maxParallel = 3
@@ -190,6 +194,9 @@ func (j *Job) summarize(ctx context.Context, budget int) error {
 		for _, g := range groups {
 			n := p.nodes[g.IDs[0]-1]
 			n.Title, n.Impact = g.Title, g.Impact
+			if j.paper {
+				n.setLeafLinks(g)
+			}
 			j.memo.put(n.key, []provider.Group{g})
 		}
 		j.Covered += len(groups)

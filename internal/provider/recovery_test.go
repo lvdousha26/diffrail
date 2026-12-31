@@ -81,7 +81,7 @@ func TestNormalizeModelIDs(t *testing.T) {
 	const content = `{"groups":[{"title":" A ","impact":"a","ids":["1",2]},{"title":"B","impact":"b","ids":3},{"title":"C","impact":"c","ids":"4"}]}`
 	for _, text := range []string{content, "```json\n" + content + "\n```", "\n```JSON\r\n" + content + "\r\n```\n", "```\n" + content + "\n```"} {
 		got, err := overview.decodeResponse([]byte(envelope(text, "stop")), 4)
-		want := []Group{{"A", "a", []int{1, 2}}, {"B", "b", []int{3}}, {"C", "c", []int{4}}}
+		want := []Group{{Title: "A", Impact: "a", IDs: []int{1, 2}}, {Title: "B", Impact: "b", IDs: []int{3}}, {Title: "C", Impact: "c", IDs: []int{4}}}
 		if err != nil || !reflect.DeepEqual(got.Groups, want) || got.Partial != nil || got.Usage == nil || got.Usage.Total != 113 {
 			t.Fatalf("unambiguous IDs should survive: %+v %v", got, err)
 		}
@@ -121,7 +121,7 @@ func TestPartialLeavesKeepOnlyUnambiguousIDs(t *testing.T) {
 		got, err := op.decodeResponse([]byte(envelope(content, "stop")), 12)
 		var want []Group
 		if op == blocks || op == tree {
-			want = []Group{{"A", "a", []int{1}}, {"B", "b", []int{2}}, {"K", "k", []int{11}}}
+			want = []Group{{Title: "A", Impact: "a", IDs: []int{1}}, {Title: "B", Impact: "b", IDs: []int{2}}, {Title: "K", Impact: "k", IDs: []int{11}}}
 		}
 		if err != errGroups || got.Groups != nil || got.Topics != nil || got.Usage == nil || got.Usage.Total != 113 || !reflect.DeepEqual(got.Partial, want) {
 			t.Errorf("operation %d invalid recovery: %+v %v", op, got, err)

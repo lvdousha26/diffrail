@@ -91,6 +91,7 @@
         <button id="copy" class="square" data-tip="Copy path" data-icon="copy" hidden></button>
         <div class="spacer"></div>
         <div class="tools" id="tools" hidden>
+          <button id="pdf-open" data-tip="Open original PDF" hidden><i data-icon="file"></i>PDF</button>
           <div class="hunk-nav">
             <button id="prev" class="square" data-icon="up" data-tip="Previous hunk" data-key="P"></button>
             <span id="hunk-index"></span>
@@ -155,6 +156,10 @@
         </div>
         <nav id="ai-trail" data-tip="Review history" hidden></nav>
         <section id="ai-setup">
+          <label class="paper-option" hidden>
+            <input id="ai-paper" type="checkbox" autocomplete="off" aria-labelledby="paper-label" aria-describedby="paper-hint">
+            <span><b id="paper-label" data-t="Paper mode"></b><span id="paper-hint" data-t="Link claims to methods, evidence and limitations across sections."></span></span>
+          </label>
           <div class="ai-field">
             <b id="ai-method-label" data-t="Review method"></b>
             <div class="switch" id="ai-method" role="group" aria-labelledby="ai-method-label">

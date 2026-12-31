@@ -25,7 +25,7 @@ func (c *Client) SmartEstimate(lang string, items []Item) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return prompt.inputTokens() + 90*min(4, len(items)) + 4*len(items), true
+	return prompt.inputTokens() + 90*min(4, len(items)) + 4*len(items) + c.linkEstimate(smart, len(items)), true
 }
 
 func (c *Client) Smart(ctx context.Context, lang string, items []Item) (Result, error) {

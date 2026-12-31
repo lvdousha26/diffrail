@@ -107,7 +107,7 @@ async function runModelBrowser(fixture, reply, review, options) {
   const checkCalls = () => {
     for (const call of calls) {
       assert.equal(call.url, '/v1/chat/completions');
-      assert.equal(call.model, 'local-mock');
+      assert.equal(call.model, call.system.startsWith('FIGURE.') ? 'local-vision' : 'local-mock');
       assert.ok(call.authorized);
       assert.ok(!call.body.includes(key));
       assert.doesNotMatch(call.body, /private-marker|binary-marker|\.env|binary\.dat/);
@@ -130,9 +130,11 @@ async function runModelBrowser(fixture, reply, review, options) {
     req.on('end', () => {
       try {
         const { model, messages } = JSON.parse(body);
-        const input = JSON.parse(messages[1].content);
-        const { items } = input;
         const system = messages[0].content;
+        // The vision request carries typed text and image parts, not JSON text.
+        const contentIn = messages[1].content;
+        const input = system.startsWith('FIGURE.') ? contentIn : JSON.parse(contentIn);
+        const { items } = input;
         const authorized = req.headers.authorization === 'Bearer ' + key;
         const interrupted = !!held;
         calls.push({ url: req.url, authorized, body, model, items, input, system, interrupted });

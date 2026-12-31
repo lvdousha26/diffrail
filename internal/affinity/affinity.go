@@ -1,4 +1,4 @@
-// Package affinity finds inexpensive local links between visible code changes.
+// Package affinity finds inexpensive local links between visible excerpts.
 // Links are suggestions for batching, never a partition or a source of IDs.
 package affinity
 
@@ -13,7 +13,8 @@ import (
 type relation uint8
 
 const (
-	feature relation = iota + 1
+	figure relation = iota + 1
+	feature
 	route
 	tests
 	imports
@@ -35,6 +36,16 @@ type signal struct {
 
 // Signals is an opaque, bounded set. Its zero value represents no evidence.
 type Signals struct{ items []signal }
+
+// Figures links excerpts citing the same figure or table. Keep the label
+// local and release any backing text retained by a LaTeX regexp capture.
+func Figures(keys []string) Signals {
+	var x extractor
+	for _, id := range keys {
+		x.add(figure, id, false)
+	}
+	return x.Signals
+}
 
 // Union interleaves children so one busy block cannot displace all siblings.
 func Union(parts []Signals) Signals {
@@ -169,7 +180,7 @@ func Order(items []Signals) []int {
 // Only one-based positions and a fixed vocabulary leave this package.
 func Hints(items []Signals) []string {
 	out := make([]string, len(items))
-	verbs := [...]string{feature: "feature", route: "route", tests: "tests", imports: "imports", calls: "calls"}
+	verbs := [...]string{figure: "figure", feature: "feature", route: "route", tests: "tests", imports: "imports", calls: "calls"}
 	seen := make([]int, len(items))
 	for i, peers := range links(items) {
 		var hints []string

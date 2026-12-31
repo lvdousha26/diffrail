@@ -150,7 +150,7 @@ export function topics(tree, read, related, singleDocument = false) {
     const meta = element('div', 'topic-meta');
     if (!singleDocument) meta.append(topicFiles(node, paths, read));
     if (!node.incomplete && !node.reading) meta.append(stats(node.added, node.deleted));
-    if (!node.incomplete && node.reading && node.lines) {
+    if (!node.incomplete && node.reading && node.lines && !node.paper?.page) {
       meta.append(element('span', 'line-count', singleDocument ? readingLocation(node) : lineCount(node.lines)));
     }
     if (node.partial) {

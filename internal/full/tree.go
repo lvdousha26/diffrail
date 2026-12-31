@@ -50,6 +50,7 @@ type Node struct {
 	Title, Impact string
 	Detail        outline.Detail
 	Children      []*Node
+	links         []paperRef
 	signals       affinity.Signals
 	scope         outline.Scope
 	key           string
@@ -110,7 +111,11 @@ func (j *Job) mergeInput() ([]provider.Item, string) {
 	for i, node := range children {
 		items[i] = provider.Item{ID: i + 1, Label: node.Title, Evidence: node.Impact}
 	}
-	addLeafQuotes(j.lang, items, children)
+	if j.paper {
+		addPaperHints(items, children)
+	} else {
+		addLeafQuotes(j.lang, items, children)
+	}
 	outline.AddRelationHints(items, signalsOf(children), batchBytes)
 	data, _ := json.Marshal(items) // Only string, integer and boolean fields.
 	digest := sha256.Sum256(data)
@@ -133,6 +138,7 @@ func branch(title, impact string, children []*Node) *Node {
 }
 
 func (j *Job) combine(groups []provider.Group, size int) {
+	start := len(j.next)
 	for _, g := range groups {
 		if len(g.IDs) == 1 {
 			j.next = append(j.next, j.level[g.IDs[0]-1])
@@ -143,6 +149,12 @@ func (j *Job) combine(groups []provider.Group, size int) {
 			children[i] = j.level[id-1]
 		}
 		j.next = append(j.next, branch(g.Title, g.Impact, children))
+	}
+	if j.paper {
+		linkTopics(j.next[start:], groups, j.level[:size])
+		if start == 0 && size == len(j.level) {
+			j.finalMerge = false
+		}
 	}
 	j.level = j.level[size:]
 	if len(j.level) == 0 {
@@ -157,9 +169,17 @@ func (j *Job) combine(groups []provider.Group, size int) {
 // generated, their actual text is used for every pre-request budget check.
 func (j *Job) mergeEstimate() int {
 	total := 0
-	for n, next := len(j.level), len(j.next); n > 4; {
+	final := j.finalMerge
+	for n, next := len(j.level), len(j.next); n > 4 || final; {
 		size := batchSize(n)
+		if next == 0 && size == n {
+			final = false
+		}
 		total += 600 + 90*size
+		if j.paper {
+			// Reserve room for role hints and citations in future replies.
+			total += 50*size + 200
+		}
 		next += (size + 2) / 3
 		n -= size
 		if n == 0 {

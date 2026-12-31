@@ -35,6 +35,14 @@ type Block struct {
 // It splits only at record boundaries, even for a long UTF-8 line. Callers
 // must discard the entire file on error, including an invalid final record.
 func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File, visit func(Block) error) error {
+	return walkBlocks(ctx, r, mode, f, modelInput, visit)
+}
+
+func WalkPaperBlocks(ctx context.Context, r *review.Repo, mode string, f review.File, visit func(Block) error) error {
+	return walkBlocks(ctx, r, mode, f, paperInput, visit)
+}
+
+func walkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File, use recordUse, visit func(Block) error) error {
 	if visit == nil {
 		return errors.New("missing block visitor")
 	}
@@ -83,7 +91,7 @@ func WalkBlocks(ctx context.Context, r *review.Repo, mode string, f review.File,
 		return visit(block)
 	}
 
-	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) error {
+	err := walkRecords(ctx, r, mode, scope, use, func(index int, line review.Change) error {
 		line.Text = Redact(line.Text)
 		if line.Hunk {
 			line.Header = truncate(Redact(line.Header), maxLabel)

@@ -32,7 +32,7 @@ func (op operation) bounds(n int) (minGroups, maxGroups, maxChildren int) {
 	case blocks, tree:
 		return n, n, 1
 	case merge:
-		return (n + 3) / 4, 4, 4
+		return max(2, (n+3)/4), min(4, n), 4
 	default:
 		return min(2, n), min(4, n), n
 	}
@@ -49,7 +49,7 @@ func localize(lang string) func(zh, en string) string {
 
 func sourceNotation(source, lang string, signs bool) string {
 	local := localize(lang)
-	if source == "document" || source == "project" {
+	if source == "document" || source == "project" || source == "paper" {
 		return local(" 描述现状，行首符号属于原文。不要写成变更记录或推断修订历史。", " Describe what exists now. Read leading signs literally. Never produce a changelog or infer revision history.")
 	}
 	if signs {
@@ -65,9 +65,15 @@ func inputRules(lang string) string {
 }
 
 // Only local relationship hints in labels warrant extra grouping instructions.
-const relation = `(calls|imports|tests|route|feature) #([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-6])`
+func hintSuffix(kind string) *regexp.Regexp {
+	relation := kind + ` #([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-6])`
+	return regexp.MustCompile(`\[` + relation + `(, ` + relation + `)?\]$`)
+}
 
-var relationSuffix = regexp.MustCompile(`\[` + relation + `(, ` + relation + `)?\]$`)
+var (
+	relationSuffix = hintSuffix(`(calls|imports|tests|route|feature)`)
+	figureSuffix   = hintSuffix("figure")
+)
 
 func (op operation) instructions(source, lang string, items []Item) string {
 	n := len(items)
@@ -78,16 +84,24 @@ func (op operation) instructions(source, lang string, items []Item) string {
 	switch op {
 	case smart:
 		task = fmt.Sprintf(local(
-			"SMART. 通读全部条目，归纳为 %d–%d 个主题。涉及代码时突出具体接口、行为、触发条件、例外和权限边界。每个 ID 只归入一个主题，不得遗漏。",
-			"SMART. Read all items together and form %d–%d topics. For code, highlight specific APIs, behavior, triggers, exceptions and permission boundaries. Assign each ID to just one topic and omit none."), lo, hi)
+			"SMART. 通读全部条目，归纳为 %d–%d 个主题。",
+			"SMART. Read all items together and form %d–%d topics."), lo, hi)
+		if source != "paper" {
+			task += local("涉及代码时突出具体接口、行为、触发条件、例外和权限边界。每个 ID 只归入一个主题，不得遗漏。",
+				" For code, highlight specific APIs, behavior, triggers, exceptions and permission boundaries. Assign each ID to just one topic and omit none.")
+		}
 	case blocks:
 		task = fmt.Sprintf(local(
 			"BLOCKS. 按顺序逐块独立概括，恰好 %d 组，每组 ids 为只含一个整数的数组。即使相似也不要合并。只有元数据时仅描述元数据。",
 			"BLOCKS. In order, summarize each block independently in exactly %d groups. Each ids array must contain one integer. Never combine similar blocks. For metadata alone, describe only that metadata."), n)
 	case merge:
 		task = fmt.Sprintf(local(
-			"MERGE. 仅根据子摘要归纳为 %d–%d 个不同主题，每组 1–4 个 ID，超过 4 个须拆分。优先保留叶摘要中具体的行为、触发条件、例外和权限边界，不抹去分歧和不确定性。",
-			"MERGE. Combine only the child summaries into %d–%d distinct topics with 1–4 IDs each. Split larger groups. Preserve concrete behavior, triggers, exceptions and permission boundaries from leaf summaries, plus disagreements and uncertainty."), lo, hi)
+			"MERGE. 仅根据子摘要归纳为 %d–%d 个不同主题，每组 1–4 个 ID，超过 4 个须拆分。",
+			"MERGE. Combine only the child summaries into %d–%d distinct topics with 1–4 IDs each. Split larger groups."), lo, hi)
+		if source != "paper" {
+			task += local("优先保留叶摘要中具体的行为、触发条件、例外和权限边界，不抹去分歧和不确定性。",
+				" Preserve concrete behavior, triggers, exceptions and permission boundaries from leaf summaries, plus disagreements and uncertainty.")
+		}
 	case tree:
 		minTopics, maxTopics, _ := merge.bounds(n)
 		task = fmt.Sprintf(local(
@@ -100,6 +114,11 @@ func (op operation) instructions(source, lang string, items []Item) string {
 			"Group the excerpts into %d–%d coherent topics. Prefer fewer groups. Never generalize partial evidence to unseen material."), lo, hi)
 	}
 	switch source {
+	case "paper":
+		focus = local(
+			"按论文核心论点跨章节归纳主题。title 点明主张，impact 说明依据与适用范围。保留关键数字、实验条件、图表编号和反例。区分假设与结果，不能从图注猜测未见图像。每组用 links 标明有据可查的 claim 论点、method 方法、evidence 实验证据、limit 局限。每项 id 指向本批输入，note 提取一条事实，尽量在 24 字内。每组最多 6 项，缺依据时省略。主题可跨组共用出处，逐块摘要只能引用自身。唯一覆盖规则只约束 ids。",
+			"Group paper topics by central claims across sections. State each claim in title and its support and scope in impact. Preserve key numbers, test conditions, figure/table labels and counterexamples. Separate hypotheses from findings. Never infer unseen images from captions. In each group cite grounded links with role claim, method, evidence (experimental results) or limit. Use current input id and one short fact in note (aim for 12 words). Up to 6 links, omit unsupported roles. Topics can share sources across groups. Individual block summaries can cite only themselves. Unique coverage applies only to ids.")
+		example = strings.ReplaceAll(example, `"ids":`, `"links":[{"role":"claim","id":1,"note":"..."}],"ids":`)
 	case "document":
 		focus = local(
 			"按文档的实际用途和结构梳理要点。论文要区分研究问题、方法、作者的主张、证据与局限。title 点明核心观点或章节作用，impact 说明依据、适用条件或实际含义。保留关键数字，别把假设当结论。",
@@ -120,7 +139,13 @@ func (op operation) instructions(source, lang string, items []Item) string {
 	focus += sourceNotation(source, lang, op != merge)
 	if op != blocks {
 		for _, item := range items {
-			if relationSuffix.MatchString(item.Label) {
+			if source == "paper" && figureSuffix.MatchString(item.Label) {
+				focus += local(
+					" 标签 figure #N 提示输入 N 可能提及同一图表，仅供核对。",
+					" A figure #N label only hints that input N may mention the same figure or table.")
+				break
+			}
+			if source != "paper" && relationSuffix.MatchString(item.Label) {
 				focus += local(
 					" 优先按调用关系和共同功能分组，标签中指向 #ID 的线索可能有误，须以证据为准。",
 					" Prefer grouping by calls and shared functionality when supported by evidence, as #ID hints in labels may be wrong.")
@@ -216,7 +241,7 @@ func decodeObject(text string, fields map[string]any) bool {
 	return err == nil && end == json.Delim('}') && decoder.Decode(new(any)) == io.EOF
 }
 
-func (op operation) decodeResponse(data []byte, n int) (Result, error) {
+func (op operation) decodeModel(data []byte, n int, paper bool) (Result, error) {
 	text, usage, err := decodeEnvelope(data)
 	result := Result{Usage: usage}
 	if err != nil {
@@ -232,9 +257,16 @@ func (op operation) decodeResponse(data []byte, n int) (Result, error) {
 	if !decodeObject(summaryJSON(text), output) {
 		return result, errGroups
 	}
-	groups := modelGroups(rawGroups)
-	topics := modelGroups(rawTopics)
-	if !op.normalizeGroups(groups, n) || op == tree && !merge.normalizeGroups(topics, n) {
+	groups := modelGroups(rawGroups, n, paper, op == blocks || op == tree)
+	topics := modelGroups(rawTopics, n, paper, false)
+	valid := op.normalizeGroups(groups, n)
+	if valid && op == tree && !merge.normalizeGroups(topics, n) {
+		// A short paper can display its complete leaves directly without
+		// paying for a retry solely to produce optional parent links.
+		valid = paper && n >= 2 && n <= 4
+		topics = nil
+	}
+	if !valid {
 		if op == blocks || op == tree {
 			result.Partial = uniqueLeaves(groups, n)
 		} else if op == smart {
@@ -277,7 +309,8 @@ func (op operation) validGroups(groups []Group, n int) bool {
 	var seen [MaxSmartItems + 1]bool
 	count := 0
 	for _, g := range groups {
-		if !ValidText(g.Title, g.Impact) || len(g.IDs) == 0 || len(g.IDs) > children {
+		if !ValidText(g.Title, g.Impact) || len(g.IDs) == 0 || len(g.IDs) > children ||
+			!g.validLinks(n, op == blocks || op == tree) {
 			return false
 		}
 		for _, id := range g.IDs {

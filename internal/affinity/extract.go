@@ -33,7 +33,7 @@ func (x *extractor) add(kind relation, name string, source bool) {
 	if name == "" || len(name) > 256 || len(x.items) >= maxSignals {
 		return
 	}
-	// Only routes and feature names can cross language boundaries. Copy
+	// Only routes, feature names and figures cross language boundaries. Copy
 	// any retained regexp captures to avoid holding the original diff.
 	if kind >= tests {
 		name = x.ext + ":" + name

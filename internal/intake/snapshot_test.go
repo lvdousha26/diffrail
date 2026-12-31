@@ -227,3 +227,50 @@ func TestExtractionBudgetCountsBothVersions(t *testing.T) {
 		t.Fatalf("extraction budget ignored: %v", err)
 	}
 }
+
+func TestPDFSnapshotIdentity(t *testing.T) {
+	input := textInput("paper.pdf", string(testdocs.ChartPDF("First", "Third", 10)))
+	a, err := Open(t.Context(), input)
+	if errors.Is(err, document.ErrPDFUnavailable) {
+		t.Skip("no local pdftotext")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(input.Files[0].Data)
+	b, _ := openInputs(t, textInput("paper.pdf", string(testdocs.ChartPDF("First", "Third", 90))))
+	aState, aProbe, err := a.Refresh(t.Context(), "all", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bState, bProbe, err := b.Refresh(t.Context(), "all", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := aState.Files[0]
+	if aProbe == bProbe || f.Revision == bState.Files[0].Revision {
+		t.Fatal("changed chart with identical text reused the previous identity")
+	}
+	if a.PDFPageForLine(0) != 0 || a.PDFPageForLine(1) != 1 || a.PDFPageForLine(f.Lines) != 3 || a.PDFPageForLine(f.Lines+1) != 0 {
+		t.Fatal("invalid line to page mapping")
+	}
+	first, err := a.PDFPage(t.Context(), 1)
+	if errors.Is(err, document.ErrPreviewUnavailable) {
+		t.Skip("no local PDF renderer")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := a.PDFPage(t.Context(), 1)
+	if err != nil || second != first {
+		t.Fatalf("page was not cached: %v", err)
+	}
+	other, err := b.PDFPage(t.Context(), 1)
+	if err != nil || other.Image == first.Image {
+		t.Fatalf("raster did not reflect new chart: %v", err)
+	}
+	blank, err := a.PDFPage(t.Context(), 2)
+	if err != nil || blank.Page != 2 || blank.Pages != 3 || len(blank.Boxes) != 0 || blank.Image == first.Image {
+		t.Fatalf("blank page was not preserved: %v", err)
+	}
+}

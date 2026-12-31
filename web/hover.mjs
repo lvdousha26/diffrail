@@ -22,6 +22,7 @@ export function targetFor(node, active) {
   const line = first && { old: first[0], new: first[2] };
   function matches(kind, number) {
     if (!number || kind !== 'add' && kind !== 'del') return false;
+    if (kind === 'add' && node.paper?.links?.some(link => number >= link.line && number <= (link.end || link.line))) return true;
     if (!ranges?.length) return true;
     return kind === 'del' ? includesLine(old, 0, number) : includesLine(added, 2, number);
   }

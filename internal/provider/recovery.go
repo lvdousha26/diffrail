@@ -47,7 +47,7 @@ func modelIDs(raw json.RawMessage) []int {
 
 // Read IDs independently of title and impact. Even a malformed summary
 // can make an otherwise valid sibling's ID ambiguous.
-func modelGroups(raw json.RawMessage) []Group {
+func modelGroups(raw json.RawMessage, n int, paper, leaf bool) []Group {
 	var rows []json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &rows) != nil || len(rows) > MaxSmartItems {
 		return nil
@@ -59,13 +59,18 @@ func modelGroups(raw json.RawMessage) []Group {
 			// Leave an invalid row in place to reject the full partition.
 			continue
 		}
-		var title, impact, ids json.RawMessage
-		if !decodeObject(string(row), map[string]any{"title": &title, "impact": &impact, "ids": &ids}) {
+		var title, impact, ids, links json.RawMessage
+		fields := map[string]any{"title": &title, "impact": &impact, "ids": &ids}
+		if paper {
+			fields["links"] = &links
+		}
+		if !decodeObject(string(row), fields) {
 			// Repeated or unexpected keys make the partition ambiguous.
 			return nil
 		}
 		g := &groups[i]
 		g.IDs = modelIDs(ids)
+		g.readLinks(links, n, leaf)
 		if json.Unmarshal(title, &g.Title) != nil || json.Unmarshal(impact, &g.Impact) != nil {
 			g.Title, g.Impact = "", ""
 		}

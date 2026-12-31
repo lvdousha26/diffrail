@@ -13,7 +13,7 @@ import (
 )
 
 func TestPoppler(t *testing.T) {
-	if popplerPath() == "" {
+	if popplerPath("pdftotext") == "" {
 		t.Skip("no trusted pdftotext on PATH")
 	}
 	for _, last := range []string{"Third", ""} {
@@ -41,11 +41,11 @@ func TestPDFUnavailable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, name), nil, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if popplerPath() != "" {
+	if popplerPath("pdftotext") != "" {
 		t.Fatal("accepted current directory on absolute PATH")
 	}
 	t.Setenv("PATH", ".")
-	if popplerPath() != "" {
+	if popplerPath("pdftotext") != "" {
 		t.Fatal("accepted relative PATH")
 	}
 }
@@ -58,7 +58,7 @@ func TestPDFLimits(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	out := pdfOutput{stop: stop}
+	out := pdfOutput{stop: stop, limit: MaxBytes}
 	if _, err := out.Write([]byte("x")); err != nil {
 		t.Fatal(err)
 	}

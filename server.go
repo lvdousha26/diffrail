@@ -97,6 +97,7 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	mux.HandleFunc("GET /api/files", a.files)
 	mux.HandleFunc("POST /api/patch", a.file)
 	mux.HandleFunc("POST /api/lines", a.file)
+	mux.HandleFunc("POST /api/pdf/page", a.pdfPage)
 	mux.HandleFunc("POST /api/read", a.file)
 	mux.HandleFunc("POST /api/save", a.file)
 	mux.HandleFunc("POST /api/ai/profile", modelProfile)
@@ -106,6 +107,7 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 	mux.HandleFunc("POST /api/ai/summarize", a.summary)
 	mux.HandleFunc("POST /api/ai/source", a.summary)
 	mux.HandleFunc("POST /api/ai/ask", a.ask)
+	mux.HandleFunc("POST /api/ai/figure", a.readFigure)
 	mux.HandleFunc("POST /api/ai/risks", a.risks)
 	mux.HandleFunc("POST /api/ai/forget", a.summary)
 	mux.HandleFunc("POST /api/ai/cache/clear", clearCache)
@@ -115,7 +117,7 @@ func newApp(repo *review.Repo, readOnly bool) *app {
 func newHandler(host, token string, repo *review.Repo, readOnly bool) http.Handler {
 	sources := newSources(newApp(repo, readOnly))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")

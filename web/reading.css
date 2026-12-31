@@ -28,6 +28,39 @@
 .page-break code { display: flex; align-items: center; height: var(--row); padding-right: 16px }
 .page-break code::after { content: ""; flex: 1; border-top: 1px dashed var(--border) }
 .page-number { font: 12px var(--sans); color: var(--muted); padding-right: 10px; white-space: nowrap }
+
+#pdf-open { color: var(--accent); padding-inline: 6px; gap: 3px }
+.paper-option { display: flex; align-items: start; gap: 9px; margin: 0 0 17px; cursor: pointer }
+#summary #ai-paper { width: 15px; height: 15px; margin: 3px 0 0; padding: 0; accent-color: var(--accent); flex: none; cursor: pointer }
+.paper-option span span { display: block; color: var(--muted); font-size: 12px }
+.topic:has(.paper-links) { --zoom: 1.02 }
+.paper-toggle, .paper-pdf {
+  height: 27px; gap: 4px; padding: 0 6px; font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.paper-toggle { color: var(--accent); background: var(--tint) }
+.paper-toggle svg, .paper-pdf svg { width: 14px; height: 14px }
+.paper-toggle[aria-expanded=true] svg { transform: rotate(180deg) }
+.paper-links {
+  margin-top: 13px; padding-top: 8px; border-top: 1px solid var(--edge);
+  color: var(--muted); overflow-wrap: anywhere; font-size: 12px;
+}
+.paper-group { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: start; gap: 1px 8px; padding: 4px 0 }
+.paper-role { font-weight: 600; line-height: 21px; padding-top: 4px }
+.paper-link { grid-column: 2; display: flex; align-items: start; gap: 4px; min-width: 0 }
+.paper-source {
+  flex: 1; display: block; min-width: 0; padding: 4px 6px; height: auto;
+  text-align: left; white-space: normal; user-select: text;
+}
+.paper-note { display: block; color: var(--ink); font-size: 14px; line-height: 1.5; font-weight: 400 }
+.paper-place { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 3px; font-weight: 400 }
+.paper-source:hover .paper-note, .paper-pdf:hover:not(:disabled) { color: var(--accent) }
+.paper-missing, .paper-check { margin-top: 7px; line-height: 1.55 }
+@media (max-width: 480px) {
+  .paper-group { grid-template-columns: minmax(0, 1fr) }
+  .paper-link { grid-column: 1 }
+  .paper-source { padding-left: 0 }
+  .paper-toggle, .paper-pdf { height: 30px }
+}
 @media (max-width: 520px) {
   .reading .read-line .ln { padding-right: 6px }
   .reading .read-line code { padding-inline: 4px 9px }

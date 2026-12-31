@@ -2,16 +2,21 @@ package review
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/lvdousha26/diffrail/internal/document"
 )
 
 // StaticFile is an already parsed patch. Paths are labels only. Patch is
@@ -21,12 +26,14 @@ type StaticFile struct {
 	Binary                       bool
 	Added, Deleted               int
 	Changes                      []Change
+	PDF                          []byte `json:"-"`
 }
 
 type staticSnapshot struct {
 	Snapshot
 	probe string
 	data  []staticData
+	pdf   *pdfSource
 }
 
 type staticData struct {
@@ -95,6 +102,16 @@ func NewStatic(name, kind string, inputs []StaticFile, skipped int) (*Repo, erro
 			f.header = staticModeHeader(in.Patch)
 		}
 		h.Reset()
+		if len(in.PDF) > 0 {
+			if kind != "document" || len(inputs) != 1 || !strings.HasSuffix(strings.ToLower(in.Path), ".pdf") ||
+				len(in.PDF) > document.MaxBytes || len(in.Changes) == 0 {
+				return nil, document.ErrInvalidPDF
+			}
+			// Same text with different charts must invalidate the file and
+			// source fingerprints, even when the name is unchanged.
+			s.pdf = &pdfSource{data: bytes.Clone(in.PDF), starts: []int{0}, slot: make(chan struct{}, 1)}
+			h.Write(s.pdf.data)
+		}
 		fmt.Fprintf(w, "%s\x00%s\x00%s\x00%s\x00%t %d %d\x00", kind, f.Path, f.OldPath, f.Status, f.Binary, in.Added, in.Deleted)
 		w.WriteString(in.Patch)
 		changes := make([]Change, 0, len(in.Changes))
@@ -107,6 +124,9 @@ func NewStatic(name, kind string, inputs []StaticFile, skipped int) (*Repo, erro
 				return nil, errors.New("invalid source continuation")
 			}
 			hashRecord(w, c)
+			if s.pdf != nil && c.Text == "\f" && !c.Continued {
+				s.pdf.starts = append(s.pdf.starts, len(changes))
+			}
 			changes = appendStaticLine(changes, c)
 		}
 		if err := w.Flush(); err != nil {
@@ -192,4 +212,62 @@ func appendStaticLine(dst []Change, c Change) []Change {
 		c.Text, c.Continued, c.Hunk, c.Header = c.Text[n:], true, false, ""
 	}
 	return append(dst, c)
+}
+
+// Page starts index the existing source records, including blank pages.
+// One cached raster per opened document also coalesces concurrent requests.
+type pdfSource struct {
+	data   []byte
+	starts []int
+	slot   chan struct{}
+	last   *document.PDFPage
+}
+
+// PDFPageForLine returns a one-based physical page, or zero for a non-PDF
+// source or an out-of-range line. A page break belongs to the following page.
+func (r *Repo) PDFPageForLine(line int) int {
+	s := r.static
+	if s == nil || s.pdf == nil || line < 1 || line > s.Files[0].Lines {
+		return 0
+	}
+	return sort.Search(len(s.pdf.starts), func(i int) bool {
+		return s.data[0].changes[s.pdf.starts[i]].New > line
+	})
+}
+
+func (r *Repo) PDFPage(ctx context.Context, page int) (*document.PDFPage, error) {
+	if r.static == nil || r.static.pdf == nil || page < 1 || page > len(r.static.pdf.starts) {
+		return nil, document.ErrPage
+	}
+	src := r.static.pdf
+	select {
+	case src.slot <- struct{}{}:
+		defer func() { <-src.slot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if src.last != nil && src.last.Page == page {
+		return src.last, nil
+	}
+	changes := r.static.data[0].changes
+	if page < len(src.starts) {
+		changes = changes[:src.starts[page]]
+	}
+	changes = changes[src.starts[page-1]:]
+	lines := make(map[int]string)
+	// A very dense page still renders. Bound optional text alignment work.
+	if len(changes) <= 4096 {
+		for _, c := range changes {
+			if c.Continued {
+				delete(lines, c.New)
+			} else if strings.TrimSpace(c.Text) != "" {
+				lines[c.New] = c.Text
+			}
+		}
+	}
+	result, err := document.RenderPage(ctx, src.data, page, len(src.starts), lines)
+	if err == nil {
+		src.last = result
+	}
+	return result, err
 }

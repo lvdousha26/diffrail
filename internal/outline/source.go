@@ -9,6 +9,9 @@ import (
 
 const pageSize = 64
 
+// SourcePage converts a zero-based record offset, including continuations.
+func SourcePage(record int) int { return record / pageSize }
+
 var ErrPage = errors.New("invalid source page")
 
 type Page struct {
@@ -45,11 +48,11 @@ func Source(ctx context.Context, r *review.Repo, mode string, scope Scope, file,
 	p := Page{Path: f.Path, OldPath: f.OldPath, Status: f.Status, Reading: f.Reading, Files: len(scope.Files), Lines: []Line{}}
 	scope.Files = scope.Files[file : file+1]
 	previous := 0
-	err := walkRecords(ctx, r, mode, scope, false, func(_ int, line review.Change) error {
+	err := walkRecords(ctx, r, mode, scope, localSource, func(_ int, line review.Change) error {
 		if f.Reading && line.New != previous {
 			p.PhysicalLines++
 		}
-		if p.Total/pageSize == page {
+		if SourcePage(p.Total) == page {
 			header := ""
 			if f.Reading && (line.Hunk || len(p.Lines) == 0 || line.New > previous+1) {
 				header = line.Header

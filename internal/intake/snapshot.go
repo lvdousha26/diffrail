@@ -172,5 +172,8 @@ func (p pair) render(ctx context.Context, name, kind string, budget *int) (unifi
 	if kind != "compare" {
 		sections(f.Changes, path.Ext(name))
 	}
+	if kind == "document" && strings.EqualFold(path.Ext(name), ".pdf") {
+		f.PDF = p.after.Data
+	}
 	return f, nil
 }

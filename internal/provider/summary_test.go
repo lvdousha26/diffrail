@@ -12,6 +12,10 @@ func envelope(content, finish string) string {
 	return fmt.Sprintf(`{"usage":{"prompt_tokens":71,"completion_tokens":42,"total_tokens":113},"choices":[{"finish_reason":%q,"message":{"role":"assistant","content":%q}}]}`, finish, content)
 }
 
+func (op operation) decodeResponse(data []byte, n int) (Result, error) {
+	return op.decodeModel(data, n, false)
+}
+
 func TestValidGroups(t *testing.T) {
 	for _, parts := range [][][]int{
 		{{1}}, {{1}, {2}}, {{3, 1}, {2}}, {{1}, {2}, {3}}, {{11, 6, 3}, {2, 7, 1}, {4, 8, 12}, {5, 9, 10}},

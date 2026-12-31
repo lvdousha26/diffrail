@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/lvdousha26/diffrail/internal/paper"
 	"github.com/lvdousha26/diffrail/internal/provider"
 	"github.com/lvdousha26/diffrail/internal/review"
 )
@@ -223,7 +224,7 @@ func Prepare(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pla
 		return nil, ErrEmpty
 	}
 	if len(scope.Files) == 1 {
-		return filePlan(ctx, r, mode, scope)
+		return filePlan(ctx, r, mode, scope, modelInput)
 	}
 	var out Plan
 	n := min(len(scope.Files), maxItems)
@@ -260,7 +261,7 @@ func sampleFiles(ctx context.Context, r *review.Repo, mode string, files []revie
 			}
 		}
 		f := files[rep]
-		plan, err := filePlan(ctx, r, mode, Scope{Files: []review.File{f}})
+		plan, err := filePlan(ctx, r, mode, Scope{Files: []review.File{f}}, modelInput)
 		if errors.Is(err, review.ErrNotText) {
 			if len(files) == 1 {
 				return candidate{}, nil
@@ -324,8 +325,17 @@ func fileLabel(f review.File) string {
 	return fmt.Sprintf("%s %s (+%d -%d)", f.Status, label, f.Added, f.Deleted)
 }
 
+type recordUse uint8
+
+const (
+	localSource recordUse = iota
+	modelInput
+	paperInput
+)
+
 // Use the same numbering for preparing model input and local evidence.
-func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forModel bool, visit func(int, review.Change) error) error {
+func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, use recordUse, visit func(int, review.Change) error) error {
+	forModel := use != localSource
 	f := s.Files[0]
 	idx, region := 0, 0
 	var previous, section string
@@ -333,7 +343,22 @@ func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forM
 	err := r.WalkChanges(ctx, mode, f, func(line review.Change) error {
 		// Carry the section into a nested scope or page that starts after
 		// its heading. Only Hunk marks the actual boundary.
-		if f.Reading {
+		if use == paperInput {
+			// Track headings outside the selected spans too. Keep physical
+			// page markers in the record stream without splitting arguments.
+			if !line.Continued {
+				if title, role := paper.Heading(line.Text); title != "" {
+					section = Redact(title)
+					if role != "" {
+						section = role + " · " + section
+					}
+					line.Hunk = true
+				} else if line.Text == "\f" {
+					line.Hunk = false
+				}
+			}
+			line.Header = section
+		} else if f.Reading {
 			if line.Hunk {
 				section = line.Header
 				if forModel {
@@ -387,7 +412,14 @@ func walkRecords(ctx context.Context, r *review.Repo, mode string, s Scope, forM
 	return nil
 }
 
-func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Plan, error) {
+func PreparePaper(ctx context.Context, r *review.Repo, mode string, scope Scope) (Plan, error) {
+	if len(scope.Files) != 1 || !scope.Files[0].Reading || sensitive(scope.Files[0]) {
+		return nil, ErrEmpty
+	}
+	return filePlan(ctx, r, mode, scope, paperInput)
+}
+
+func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope, use recordUse) (Plan, error) {
 	f := scope.Files[0]
 	var p Plan
 	var block candidate
@@ -420,7 +452,7 @@ func filePlan(ctx context.Context, r *review.Repo, mode string, scope Scope) (Pl
 		weight++
 		block = candidate{}
 	}
-	err := walkRecords(ctx, r, mode, scope, true, func(index int, line review.Change) error {
+	err := walkRecords(ctx, r, mode, scope, use, func(index int, line review.Change) error {
 		boundary := line.Hunk
 		if region < len(scope.spans) && index >= scope.spans[region].end {
 			region++

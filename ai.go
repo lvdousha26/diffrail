@@ -13,6 +13,7 @@ import (
 
 	"github.com/lvdousha26/diffrail/internal/full"
 	"github.com/lvdousha26/diffrail/internal/outline"
+	"github.com/lvdousha26/diffrail/internal/paper"
 	"github.com/lvdousha26/diffrail/internal/provider"
 	"github.com/lvdousha26/diffrail/internal/review"
 )
@@ -46,6 +47,9 @@ type summarySession struct {
 	job             *full.Job
 	operation       sync.Mutex
 	questions       questionHistory
+	figures         figureHistory
+	paper           bool
+	book            *paperBook
 	risks           riskScan
 
 	mu    sync.Mutex
@@ -73,6 +77,7 @@ type topic struct {
 	Impact string     `json:"impact"`
 	Paths  []string   `json:"paths,omitempty"`
 	Ranges [][][4]int `json:"ranges,omitempty"`
+	Paper  *paperCard `json:"paper,omitempty"`
 }
 
 const sessionLifetime = 30 * time.Minute
@@ -133,6 +138,7 @@ type summaryConfig struct {
 	Lang          string `json:"lang"`
 	Full          bool   `json:"full"`
 	Smart         bool   `json:"smart"`
+	Paper         bool   `json:"paper"`
 	ContextTokens int    `json:"contextTokens"`
 	Persist       bool   `json:"persist"`
 }
@@ -144,7 +150,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := a.views[q.Mode]
-	if v == nil || (q.Lang != "zh" && q.Lang != "en") || q.Tag == "" || !q.validContext() ||
+	if v == nil || q.Paper && a.repo.Kind != "document" || (q.Lang != "zh" && q.Lang != "en") || q.Tag == "" || !q.validContext() ||
 		(q.Session != "" && q.modelSettings != (modelSettings{})) {
 		fail(w, http.StatusBadRequest, "invalid AI settings")
 		return
@@ -174,6 +180,19 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.SortFunc(scope.Files, func(a, b review.File) int { return cmp.Compare(a.Path, b.Path) })
 
+	var book *paperBook
+	if q.Paper {
+		if len(scope.Files) != 1 {
+			fail(w, http.StatusBadRequest, "select a single document")
+			return
+		}
+		index, err := paper.Build(r.Context(), a.repo, q.Mode, scope.Files[0])
+		if err != nil {
+			summaryError(w, err)
+			return
+		}
+		book = &paperBook{index, a.repo}
+	}
 	ss := &a.sessions
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
@@ -181,7 +200,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "source expired")
 		return
 	}
-	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(),
+	s := &summarySession{mode: q.Mode, tag: q.Tag, lang: q.Lang, lastUse: time.Now(), paper: q.Paper, book: book,
 		path: q.Path, revision: files[q.Path].Revision, fullReview: q.Full, contextTokens: q.ContextTokens, skipped: skipped}
 	if q.Session != "" {
 		previous := ss.lookup(q.Session)
@@ -192,7 +211,7 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 		s.client = previous.client
 		s.providerID = previous.providerID
 		s.savedID = previous.savedID
-		if s.lang == previous.lang && s.mode == previous.mode && q.Persist == (previous.disk != nil) {
+		if s.lang == previous.lang && s.mode == previous.mode && s.paper == previous.paper && q.Persist == (previous.disk != nil) {
 			s.memo = previous.memo
 			s.quick = previous.quick
 		}
@@ -210,11 +229,14 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		client.SetSource(a.repo.Kind)
 		s.client = client
 		s.providerID = fingerprint(strings.TrimSpace(q.BaseURL), strings.TrimSpace(q.Model))
 	}
 	s.client = s.client.WithWindow(q.ContextTokens)
+	s.client.SetSource(a.repo.Kind)
+	if s.paper {
+		s.client.SetSource("paper")
+	}
 	if len(ss.entries) >= 8 {
 		fail(w, http.StatusTooManyRequests, "too many AI sessions")
 		return
@@ -243,6 +265,9 @@ func (a *app) startSummary(w http.ResponseWriter, r *http.Request) {
 			source:     fingerprint(a.repo.Kind, a.repo.Dir, probe),
 			namespace:  fingerprint(s.providerID, s.lang, s.mode, s.path),
 			generation: cacheGeneration.Load(),
+		}
+		if s.paper {
+			s.disk.namespace = fingerprint(s.disk.namespace, "paper-v1")
 		}
 	}
 	s.expiry = time.AfterFunc(sessionLifetime, func() { ss.expire(id) })
@@ -408,7 +433,11 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		s.expandDirect(ctx, w, v, node)
 		return
 	}
-	plan, err := outline.Prepare(ctx, a.repo, s.mode, scope)
+	prepare := outline.Prepare
+	if s.paper {
+		prepare = outline.PreparePaper
+	}
+	plan, err := prepare(ctx, a.repo, s.mode, scope)
 	if err != nil {
 		summaryError(w, err)
 		return
@@ -417,7 +446,11 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		summaryError(w, review.ErrStale)
 		return
 	}
-	result, cached, err := s.quickResult(ctx, plan.RelatedItems())
+	prepareItems := plan.RelatedItems
+	if s.paper {
+		prepareItems = plan.PaperItems
+	}
+	result, cached, err := s.quickResult(ctx, prepareItems())
 	if err != nil {
 		sendJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "usage": result.Usage, "requested": true})
 		return
@@ -435,6 +468,12 @@ func (a *app) summarize(ctx context.Context, w http.ResponseWriter, v *view, s *
 		s.nodes[id] = &summaryNode{scope: scope, depth: depth, expandable: detail.Expandable, title: g.Title, impact: g.Impact}
 		group := topic{Detail: detail, ID: id, Title: g.Title, Impact: g.Impact}
 		group.locate([]outline.Scope{scope})
+		if s.paper {
+			s.cite(&group, mapLinks(g, len(plan), func(id int) outline.Scope {
+				single, _ := plan.Combine([]int{id})
+				return single
+			}))
+		}
 		node.groups = append(node.groups, group)
 	}
 	s.mu.Unlock()

@@ -49,6 +49,8 @@ export function icon(name) {
 }
 
 const zh = {
+  'Open original PDF': '查看原版 PDF', 'Paper mode': '论文模式',
+  'Link claims to methods, evidence and limitations across sections.': '跨章节关联论点、方法、实验证据和局限。',
   'invalid topic question': '无法发送，请检查问题长度和敏感信息。',
   'question in progress': '上一条追问仍在处理，请稍后再试。',
   'unknown summary': '找不到这个主题，请重新生成。',

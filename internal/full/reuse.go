@@ -12,6 +12,7 @@ import (
 type recipe struct {
 	key, title, impact string
 	children           []recipe
+	links              []provider.Link // one-based preorder leaf indices
 }
 
 type history struct {
@@ -31,15 +32,18 @@ func (m *Memo) previous(path string) history {
 	return history{}
 }
 
-func (h *history) record(nodes []*Node) []recipe {
+func (h *history) record(nodes []*Node, ids map[*Node]int) []recipe {
 	out := make([]recipe, len(nodes))
 	for i, n := range nodes {
 		r := &out[i]
 		r.key, r.title, r.impact = n.key, n.Title, n.Impact
+		for _, ref := range n.links {
+			r.links = append(r.links, provider.Link{Role: ref.role, Note: ref.note, ID: ids[ref.leaf]})
+		}
 		if len(n.Children) == 0 {
 			h.leaves[n.key] = r
 		} else {
-			r.children = h.record(n.Children)
+			r.children = h.record(n.Children, ids)
 		}
 	}
 	return out
@@ -50,7 +54,14 @@ func (j *Job) remember() {
 		return
 	}
 	h := history{leaves: make(map[string]*recipe, j.Total)}
-	h.roots = h.record(j.level)
+	var ids map[*Node]int
+	if j.paper {
+		// Fingerprints can repeat. A leaf's ordinal also disambiguates
+		// otherwise identical excerpts in different parts of the paper.
+		ids = make(map[*Node]int, j.Total)
+		visitLeaves(j.level, func(n *Node) { ids[n] = len(ids) + 1 })
+	}
+	h.roots = h.record(j.level, ids)
 	j.memo.setHistory(j.path, h)
 }
 
@@ -67,28 +78,38 @@ func (m *Memo) setHistory(path string, h history) {
 // Match one fresh leaf per occurrence, even if several hunks have identical
 // evidence. A missing leaf invalidates only its ancestors. Their surviving
 // children stay in the output for the next merge.
-func (r recipe) restore(pool map[string][]*Node, out []*Node) ([]*Node, bool) {
+func (r recipe) restore(pool map[string][]*Node, out []*Node, refs *paperRestore) ([]*Node, bool) {
 	if len(r.children) == 0 {
 		nodes := pool[r.key]
 		if len(nodes) == 0 {
+			if refs != nil {
+				refs.leaves = append(refs.leaves, nil)
+			}
 			return out, false
 		}
 		n := nodes[0]
 		pool[r.key] = nodes[1:]
 		// Repeated blocks may originally have received distinct wording.
 		n.Title, n.Impact = r.title, r.impact
+		if refs != nil {
+			refs.leaves = append(refs.leaves, n)
+			refs.bind(n, r.links)
+		}
 		return append(out, n), true
 	}
 	start, complete := len(out), true
 	for _, child := range r.children {
 		var ok bool
-		out, ok = child.restore(pool, out)
+		out, ok = child.restore(pool, out, refs)
 		complete = complete && ok
 	}
 	if !complete {
 		return out, false
 	}
 	n := branch(r.title, r.impact, slices.Clone(out[start:]))
+	if refs != nil {
+		refs.bind(n, r.links)
+	}
 	return append(out[:start], n), true
 }
 
@@ -101,8 +122,15 @@ func (j *Job) reuse() {
 		pool[n.key] = append(pool[n.key], n)
 	}
 	var kept []*Node
+	var refs *paperRestore
+	if j.paper {
+		refs = &paperRestore{}
+	}
 	for _, root := range j.prior.roots {
-		kept, _ = root.restore(pool, kept)
+		kept, _ = root.restore(pool, kept, refs)
+	}
+	if refs != nil {
+		refs.resolve()
 	}
 	j.prior = history{}
 	// Unmatched additions retain scan order and their original packet pointers.

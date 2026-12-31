@@ -70,5 +70,10 @@ func (j *Job) splitPacket(items []provider.Item, item provider.Item, size int) b
 	}
 	item.ID = len(items) + 1
 	cost, err := j.client.Estimate(j.lang, append(items, item), false)
+	if j.paper {
+		// Estimate checks the actual leaf prompt and its response limit.
+		// A larger TREE that does not fit falls back to those same leaves.
+		return err != nil
+	}
 	return err != nil || cost+2560 > j.ContextTokens
 }

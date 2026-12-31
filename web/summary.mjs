@@ -77,6 +77,7 @@ export class Summary {
     $('ai-current').onclick = () => this.choose(true);
     $('ai-demand').onclick = () => this.mode(false);
     $('ai-prefetch').onclick = () => this.mode(true);
+    $('ai-paper').onchange = () => this.method();
     for (const name of methods) $('ai-' + name).onclick = () => this.method(name);
     $('ai-generate').onclick = () => this.start();
     $('ai-stop').onclick = () => {
@@ -142,6 +143,7 @@ export class Summary {
   }
 
   cancel() {
+    this.closePDF?.();
     clearTimeout(this.autoTimer);
     this.questions.pause();
     this.risks.pause();
@@ -228,6 +230,7 @@ export class Summary {
     if (single) current = true;
     this.currentFile = current;
     $('ai-all').parentElement.hidden = single;
+    $('ai-paper').closest('label').hidden = !single;
     $('ai-all').textContent = this.reader ? tr('整个项目', 'Entire project') : t('All changes');
     pressed('ai-all', !current);
     pressed('ai-current', current);
@@ -252,6 +255,10 @@ export class Summary {
           'The estimate is local. Starting sends filenames and all readable content. Check for secrets first.') :
         tr('生成时将把文件名和抽样内容发到上方接口，请先检查敏感信息。',
           'Generating sends filenames and selected excerpts to this provider. Check for secrets first.');
+      if (this.kind === 'document' && $('ai-paper').checked) {
+        if (!estimate) $('ai-disclosure').textContent += tr('抽样可能遗漏关键证据。', ' Sampling may miss key evidence.');
+        if (!$('pdf-open').hidden) $('ai-disclosure').textContent += tr('仅在原页确认读图后发送裁图。', ' A crop is sent only after confirmation in the PDF viewer.');
+      }
     } else {
       $('ai-disclosure').textContent = estimate ?
         tr('估算在本机完成。确认后将发送所选文件名和全部可读改动，请先检查敏感信息。',
@@ -269,7 +276,7 @@ export class Summary {
       tr('能一次读完就先生成概览，展开时再补充细节。内容过多时分批总结。',
         'Get an overview in one request, then expand topics on demand. Larger inputs run in batches.') :
       this.reviewMethod === 'full' ?
-      tr('小改动一次建树，大改动最多 3 批并发，再合并摘要。', 'One request for small reviews. Larger reviews run up to 3 batches at once, then merge summaries.') : enabled ?
+      tr('内容较少时一次建树，较多时最多 3 批并发，再合并摘要。', 'One request for small reviews. Larger reviews run up to 3 batches at once, then merge summaries.') : enabled ?
       tr('每层最多多发 4 次请求，打开子主题更快。', 'Up to 4 extra requests per level for faster navigation.') :
       tr('先请求一次，展开新主题时再计费。', 'One initial request. Opening a new topic may incur another charge.');
     if (this.page === 'tree' && !this.full && !this.changed?.size) this.tree?.mode(enabled);
@@ -336,6 +343,7 @@ export class Summary {
     const review = update ? this.selection.review : this.reviewMethod === 'smart' ?
       { full: true, smart: true, contextTokens: Number($('ai-context').value) } :
       { full: this.reviewMethod === 'full' };
+    if (this.kind === 'document') review.paper = $('ai-paper').checked;
     const { full } = review;
     // A manual estimate starts a new approval cycle. A subsequent write
     // cannot silently run that plan or restart the previous token budget.
@@ -347,11 +355,22 @@ export class Summary {
     if (!credentials) return;
     const ticket = { mode, path, tag: snapshot.tag, revision, review, revisions: revisions(snapshot, path) };
     const previous = automatic ? this.full : null;
+    this.closePDF?.();
     this.questions.pause();
     this.freeze(ticket);
     $('ai-update').disabled = true;
     notice();
     try {
+      if (review.paper && !this.paperView) {
+        try {
+          this.paperView = await import('./paper.mjs' + (this.paperRetry ? '?retry=1' : ''));
+        } catch {
+          this.paperRetry = true;
+          if (this.starting === ticket) notice(tr('论文视图加载失败，请重试。', 'Could not load the paper view. Try again.'));
+          return;
+        }
+        if (this.starting !== ticket) return;
+      }
       // Creating the local session is separate from spending the first request.
       const info = await post('ai/start', { ...credentials, mode, path, lang: language, tag: ticket.tag, ...review, persist: persist.checked });
       if (this.starting !== ticket) {
@@ -556,7 +575,8 @@ export class Summary {
     // In a single-file scope every group refers to a different span of the same path.
     const files = !this.full && this.counts.files > 1 && trail[0].groups ?
       trail[0].groups.reduce((sum, g) => sum + g.files, 0) : this.counts.files;
-    const label = this.kind === 'document' ? tr('阅读提纲', 'Outline') : this.selection.path || fileCount(files);
+    const label = this.selection.review.paper ? tr('论文论点', 'Claims') :
+      this.kind === 'document' ? tr('阅读提纲', 'Outline') : this.selection.path || fileCount(files);
     const skipped = this.full ? 0 : this.counts.skipped + this.counts.files - files;
     scope.textContent = trail.length === 1 ? label : tr(`第 ${trail.length} 层`, `Level ${trail.length}`);
     scope.title = [label, ...trail.slice(1).map(n => n.title)].join(' / ');
@@ -574,7 +594,9 @@ export class Summary {
         g.outdated = !!this.changed?.size && (g.paths || [g.path]).some(path => this.changed.has(path));
       }
       const read = (node, file = Math.max(0, node.paths?.indexOf(node.path) ?? 0)) => this.source(node, file);
-      next.append(topics(this.tree, read, this.related, this.kind === 'document'));
+      const list = topics(this.tree, read, this.related, this.kind === 'document');
+      if (this.selection.review.paper) this.paperView.mountPaper(list, current.groups, this.openReference, this.openPDF);
+      next.append(list);
       if (skipped && trail.length === 1) {
         next.append(element('p', 'ai-status', tr(`已跳过 ${skipped} 个敏感或非文本文件`,
           `Skipped ${skipped} sensitive or non-text files`)));
@@ -601,7 +623,8 @@ export class Summary {
       // An outdated sibling may have lost all its buttons. Keep focus on
       // the same topic and file instead of using a global button index.
       const buttons = content.querySelectorAll('.topics > li')[index]?.querySelectorAll('button') || [];
-      [...buttons].find(b => b.className === focused.className && b.dataset.path === focused.dataset.path)?.focus({ preventScroll: true });
+      [...buttons].find(b => b.className === focused.className && b.dataset.path === focused.dataset.path &&
+        b.dataset.citation === focused.dataset.citation)?.focus({ preventScroll: true });
     } else if (focused.id && focused.closest('.block-pages')) $(focused.id)?.focus({ preventScroll: true });
     this.last = current;
     this.onRendered?.();

@@ -39,6 +39,7 @@ type Group struct {
 	Title  string `json:"title"`
 	Impact string `json:"impact"`
 	IDs    []int  `json:"ids"`
+	Links  []Link `json:"links,omitempty"`
 }
 
 type Usage struct {
@@ -69,12 +70,14 @@ type Client struct {
 // after New, before sharing the client with any summary or estimate jobs.
 func (c *Client) SetSource(kind string) {
 	switch kind {
-	case "document", "project", "compare":
+	case "document", "project", "compare", "paper":
 		c.source = kind
 	default:
 		c.source = "" // Working tree, patches and PRs share Git prompts.
 	}
 }
+
+func (c *Client) Paper() bool { return c.source == "paper" }
 
 var (
 	errEndpoint = errors.New("invalid AI endpoint")
@@ -88,6 +91,10 @@ func IsInputError(err error) bool {
 	return errors.Is(err, errInput)
 }
 
+func validModel(model string) bool {
+	return model != "" && len(model) <= 256 && utf8.ValidString(model) && strings.IndexFunc(model, unicode.IsControl) < 0
+}
+
 // New validates the settings without making a request. Cleartext HTTP and
 // anonymous requests are limited to explicit loopback destinations.
 func New(baseURL, model, key string) (*Client, error) {
@@ -96,7 +103,7 @@ func New(baseURL, model, key string) (*Client, error) {
 		return nil, err
 	}
 	model = strings.TrimSpace(model)
-	if model == "" || len(model) > 256 || !utf8.ValidString(model) || strings.IndexFunc(model, unicode.IsControl) >= 0 {
+	if !validModel(model) {
 		return nil, errors.New("invalid AI model")
 	}
 	if key == "" && !local {
@@ -208,7 +215,14 @@ func validSelection(lang string, items []Item, limit int) bool {
 }
 
 func (c *Client) prepare(op operation, lang string, items []Item) (messages, error) {
-	if !validSelection(lang, items, op.maxItems()) || (op == merge || op == tree) && len(items) <= 4 {
+	minInputs := 1
+	if op == merge || op == tree {
+		minInputs = 5
+		if c.Paper() {
+			minInputs = 2
+		}
+	}
+	if len(items) < minInputs || !validSelection(lang, items, op.maxItems()) {
 		return messages{}, errInput
 	}
 	prompt, err := makeMessages(op.instructions(c.source, lang, items), map[string][]Item{"items": items}, maxInputBytes)
@@ -264,7 +278,7 @@ func (c *Client) estimate(op operation, lang string, items []Item) (int, error) 
 	if lang == "zh" {
 		perGroup = 90
 	}
-	return prompt.inputTokens() + groups*perGroup, nil
+	return prompt.inputTokens() + groups*perGroup + c.linkEstimate(op, len(items)), nil
 }
 
 func textTokens(text string) int {
@@ -291,6 +305,18 @@ func (c *Client) requestBody(op operation, lang string, items []Item) ([]byte, e
 }
 
 func (c *Client) replyLimit(op operation) int {
+	if c.Paper() {
+		switch op {
+		case tree:
+			return 3584
+		case smart:
+			return 3072
+		case blocks:
+			return 2560
+		default:
+			return 2048
+		}
+	}
 	if op == tree || op == smart {
 		// Reserve room for both levels of a tree or all the overview IDs.
 		return longReplyLimit
@@ -302,11 +328,15 @@ func (c *Client) replyLimit(op operation) int {
 }
 
 func (c *Client) chatBody(prompt messages, limit int) ([]byte, error) {
+	return c.chatPayload(prompt.system, prompt.user, limit)
+}
+
+func (c *Client) chatPayload(system string, user any, limit int) ([]byte, error) {
 	body := map[string]any{
 		"model": c.model, "stream": false,
-		"messages": []map[string]string{
-			{"role": "system", "content": prompt.system},
-			{"role": "user", "content": prompt.user},
+		"messages": []map[string]any{
+			{"role": "system", "content": system},
+			{"role": "user", "content": user},
 		},
 		"response_format": map[string]string{"type": "json_object"},
 	}
@@ -333,13 +363,14 @@ func (c *Client) SummarizeBlocks(ctx context.Context, lang string, items []Item)
 	return c.send(ctx, blocks, lang, items)
 }
 
-// SummarizeTree returns 5–12 block summaries sorted by ID and 2–4 topics
-// referencing those same block IDs, all from one request.
+// SummarizeTree returns block summaries sorted by ID and 2–4 topics in one
+// request. Papers can use it even for 2–4 blocks to get shared citations.
 func (c *Client) SummarizeTree(ctx context.Context, lang string, items []Item) (Result, error) {
 	return c.send(ctx, tree, lang, items)
 }
 
-// Merge combines 5–12 summaries into 2–4 topics of at most four children.
+// Merge combines summaries into 2–4 topics of at most four children.
+// A final paper merge can link even two summaries from separate batches.
 func (c *Client) Merge(ctx context.Context, lang string, items []Item) (Result, error) {
 	return c.send(ctx, merge, lang, items)
 }
@@ -356,7 +387,7 @@ func (c *Client) send(ctx context.Context, op operation, lang string, items []It
 	if err != nil {
 		return Result{Usage: failedUsage(data)}, err
 	}
-	result, err := op.decodeResponse(data, len(items))
+	result, err := op.decodeModel(data, len(items), c.Paper())
 	// A provider may echo its Authorization header. Reject the entire result
 	// before any text can reach a cache, while retaining billable usage.
 	if c.key != "" && (c.echoedKey(result.Groups) || c.echoedKey(result.Topics) || c.echoedKey(result.Partial)) {
@@ -408,6 +439,11 @@ func (c *Client) echoedKey(groups []Group) bool {
 	for _, g := range groups {
 		if c.containsKey(g.Title) || c.containsKey(g.Impact) {
 			return true
+		}
+		for _, link := range g.Links {
+			if c.containsKey(link.Note) {
+				return true
+			}
 		}
 	}
 	return false

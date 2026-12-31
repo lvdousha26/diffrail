@@ -32,7 +32,7 @@ func askInstructions(source, lang string) string {
 	local := localize(lang)
 	var focus string
 	switch source {
-	case "document":
+	case "document", "paper":
 		focus = local("区分文档或论文中的主张、证据与局限。", "Distinguish claims, evidence and limitations in this document or paper.")
 	case "project":
 		focus = local("区分项目实现、注释和测试预期。", "Distinguish project implementation, comments and test expectations.")
@@ -41,7 +41,7 @@ func askInstructions(source, lang string) string {
 	default:
 		focus = local("关注 Git 改动的行为和后果。", "Focus on the behavior and consequences of the Git changes.")
 	}
-	if source == "document" || source == "project" {
+	if source == "document" || source == "project" || source == "paper" {
 		focus += local(" L 加数字是行号。", " L followed by digits marks a line number.")
 	}
 	return "ASK. " + local(

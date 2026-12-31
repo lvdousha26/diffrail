@@ -2,12 +2,21 @@ package outline
 
 import (
 	"github.com/lvdousha26/diffrail/internal/affinity"
+	"github.com/lvdousha26/diffrail/internal/paper"
 	"github.com/lvdousha26/diffrail/internal/provider"
 )
 
 // RelatedItems uses only the redacted excerpts being sent. A representative
 // can differ from the first path kept by the scope for navigation.
 func (p Plan) RelatedItems() []provider.Item {
+	return p.relatedItems(false)
+}
+
+func (p Plan) PaperItems() []provider.Item {
+	return p.relatedItems(true)
+}
+
+func (p Plan) relatedItems(isPaper bool) []provider.Item {
 	items := p.Items()
 	if len(items) < 2 {
 		return items
@@ -15,6 +24,10 @@ func (p Plan) RelatedItems() []provider.Item {
 	parts := make([]affinity.Signals, len(items))
 	for i, item := range items {
 		if item.Evidence == "" {
+			continue
+		}
+		if isPaper {
+			parts[i] = affinity.Figures(paper.FigureIDs(item.Evidence))
 			continue
 		}
 		path := p[i].detail.Path

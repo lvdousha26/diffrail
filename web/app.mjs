@@ -60,6 +60,8 @@ async function openPanel(action) {
     links = new HoverLinks($('patch'), $('ai-content'), preview, summary.related);
     links.bindScroll($('ai-scroll'));
     summary.openReference = openReference;
+    summary.openPDF = showPDF;
+    summary.closePDF = closePDF;
     summary.onRendered = syncTopics;
     syncFile();
   }
@@ -75,16 +77,64 @@ function syncFile() {
   summary.update();
 }
 
+// Original pages are also available before configuring a provider. Keep
+// both the renderer and its stylesheet out of the ordinary reading path.
+let pdfViewer, pdfLoad, pdfTicket, pdfRetries = 0;
+function loadPDF() {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'paper-pdf.css';
+  const styles = new Promise((resolve, reject) => {
+    link.onload = resolve;
+    link.onerror = reject;
+    document.head.append(link);
+  });
+  const suffix = pdfRetries ? '?retry=' + pdfRetries : '';
+  return Promise.all([import('./paper-pdf.mjs' + suffix), styles]).then(([viewer]) => {
+    pdfViewer = viewer;
+  }).catch(error => {
+    link.remove();
+    pdfLoad = null;
+    pdfRetries++;
+    throw error;
+  });
+}
+
+function closePDF() {
+  pdfTicket = null;
+  pdfViewer?.closePDF();
+}
+
+async function showPDF({ line, end, page, note } = {}) {
+  if ($('pdf-open').hidden || !active) return;
+  const ticket = pdfTicket = { file: active };
+  try {
+    await (pdfLoad ??= loadPDF());
+    if (ticket !== pdfTicket || ticket.file !== active || $('source-dialog').open) return;
+    const session = summary?.selection?.review.paper && !summary.starting ? summary.session : undefined;
+    await pdfViewer.openPDF({ file: active, mode, session, line, end, page, context: note });
+  } catch {
+    if (ticket === pdfTicket) toast(tr('无法打开原版 PDF，请重试。', 'Could not open the original PDF. Try again.'));
+  }
+}
+
+$('pdf-open').onclick = () => {
+  const patch = $('patch');
+  const rect = patch.getBoundingClientRect();
+  const cell = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 24)?.closest('.read-line');
+  showPDF({ line: Number(cell?.dataset.line) || 1 });
+};
+
 function openReference(node, ref) {
   if (overlay.matches) {
     const busy = summary.full?.request || summary.tree?.job || summary.questions.request;
     if (busy && !confirm(tr('打开原文将中断当前请求，已发送的内容仍可能计费。继续吗？',
       'Opening the source will interrupt a request that may still be billed. Continue?'))) return;
-    return summary.source(node, ref.file, ref.page, null, ref);
+    return summary.source(ref.documentSource ? null : node, ref.file, ref.page, null, ref);
   }
   const { path, file, page, old, new: added } = ref;
   links.enter({ node, path, file, page, line: ref,
-    matches: (kind, n) => !!n && n === (kind === 'del' ? old : added) }, true);
+    matches: (kind, n) => !!n && (kind === 'del' ? n === old : n >= added && n <= (ref.end || added)) }, true);
 }
 
 function syncTopics() {
@@ -107,7 +157,9 @@ async function preview({ path, node, file, line, page = 0 }, signal) {
   try {
     if (!await locate(path, line, signal) || signal.aborted) return;
     viewer.clearExcerpt();
-    const data = await post('ai/source', { session: summary.session, node: node.id, file, page }, signal);
+    // A citation may belong to a different claim's primary partition.
+    const data = line?.documentSource ? await fileRequest('lines', active, mode, { page }, signal) :
+      await post('ai/source', { session: summary.session, node: node.id, file, page }, signal);
     if (!signal.aborted && data.path === active?.path && !loadingPatch) viewer.excerpt(data, line, page);
   } catch (e) {
     if (signal.aborted) return;
@@ -206,6 +258,7 @@ async function select(file, restore = false, retry = true) {
   remember(pathKey(), file?.path ?? '');
   rail.highlight(file?.path, !restore);
   $('tools').hidden = $('copy').hidden = !file;
+  $('pdf-open').hidden = snapshot.kind !== 'document' || !/\.pdf$/i.test(file?.path || '');
   $('parent').textContent = $('name').textContent = '';
   $('name').parentNode.title = file?.path ?? '';
   document.title = snapshot.kind === 'welcome' ? 'Diffrail' :
@@ -334,7 +387,7 @@ const keys = {
   '/': () => rail.focusFilter(), r: () => !snapshot?.kind && refresh(true), e: edit, '?': () => $('help').showModal(),
 };
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.defaultPrevented || $('help').open || $('source-dialog').open || snapshot?.kind === 'welcome' || $('options').matches(':popover-open')) return;
+  if (event.isComposing || event.defaultPrevented || document.querySelector('dialog[open]') || snapshot?.kind === 'welcome' || $('options').matches(':popover-open')) return;
   const key = event.key.toLowerCase();
   if (editor.active) {
     if ((event.ctrlKey || event.metaKey) && key === 's') {

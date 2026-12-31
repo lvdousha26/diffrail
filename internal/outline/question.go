@@ -171,7 +171,7 @@ func (file questionFile) passages(ctx context.Context, repo *review.Repo, mode s
 	}
 	detail := Detail{Reading: f.Reading}
 	previous, count := -1, 0
-	err := walkRecords(ctx, repo, mode, file.scope, true, func(index int, line review.Change) error {
+	err := walkRecords(ctx, repo, mode, file.scope, modelInput, func(index int, line review.Change) error {
 		// Source pages count selected records, not physical lines or the
 		// original indices before filtering disjoint spans.
 		if line.Hunk || index != previous+1 || count%pageSize == 0 || text.Len()+len(line.Text)+24 > limit {

@@ -56,6 +56,15 @@ This example uses a fictional paper and a mock model. Single documents keep extr
 - Folder imports filter common credential stores, dependencies, build directories and binary files. Other files ignored by `.gitignore` may appear. Check the file list and skipped count. An unreadable version excludes both sides of that pair.
 - Each input and the generated diff are capped at 32 MiB apiece, with at most 10,000 distinct file paths. Each text file and the generated diff are limited to about 500,000 lines. Imports opened through the folder icon stay in local memory. Up to four active imports share a process and expire after two idle hours. Reopen a source to read a new version.
 
+## Trace a paper's claims to the experiments
+
+Open one document and enable **Paper mode** in the topics panel. For a claim like “A smaller model speeds up inference,” expand **Evidence & sources** to check the method, measurements and limitations. Was the speedup measured on a single device or at a specific batch size? Several claims can cite the same table. Click a note for the extracted text or a page number for the original PDF.
+
+- **Cost**. Quick sampling can miss evidence or point to a broad excerpt. Smart overview estimates locally and reads the eligible text together when it fits. Full review summarizes every eligible block and combines short summaries and references across batches. The tree has at most four levels. Paper and ordinary reading caches are separate.
+- **Sources**. The model suggests connections. Diffrail maps input IDs to sections and lines and also matches figure numbers, captions and LaTeX references locally. A missing link means no source was identified in this review. Verify both model citations and local matches against the original.
+- **Original PDF**. Put `pdftotext` and either `pdftocairo` or `pdftoppm` on PATH. Open **PDF** in the toolbar to browse or zoom without a key. Diffrail renders pages on demand and highlights text with a unique match. Otherwise it opens the physical page. Scanned papers need separate OCR.
+- **Read figure**. In a PDF paper session, open the page and choose **Read figure**. Adjust the crop and check the preview and context. Optionally enter a vision model on the same endpoint. A blank model field uses the current model. Only **Send this crop** sends the selected image and context. Check sensitive pixels yourself. The model must accept images. Figure usage is shown separately and excluded from the text budget. Matching crops and contexts reuse answers. Optional persistent caching stores only the interpretation and fingerprints for each crop.
+
 ## DeepSeek Harness plugin
 
 Extract the [Windows ZIP](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail-windows-amd64.zip) and run these commands in its root directory.
@@ -164,7 +173,7 @@ node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
 node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs tests/profile.cjs
-node --test tests/rail.cjs tests/lazy.cjs tests/smart.cjs
+node --test tests/rail.cjs tests/lazy.cjs tests/smart.cjs tests/paper.cjs
 ```
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

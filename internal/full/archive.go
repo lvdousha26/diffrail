@@ -1,10 +1,12 @@
 package full
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lvdousha26/diffrail/internal/provider"
 )
@@ -24,6 +26,7 @@ func (m *Memo) HasHistory(path string) bool {
 // Snapshot saves only a completed recipe, never a source, position or path.
 // After the root count each preorder line holds a leaf fingerprint or a
 // branch width, then title and impact. ValidText excludes tabs and newlines.
+// A fourth field is only present on papers with citations.
 func (m *Memo) Snapshot(path string) ([]byte, error) {
 	roots := m.previous(path).roots
 	if len(roots) == 0 {
@@ -51,6 +54,14 @@ func (m *Memo) Snapshot(path string) ([]byte, error) {
 			data = append(data, r.title...)
 			data = append(data, '\t')
 			data = append(data, r.impact...)
+			if len(r.links) != 0 {
+				links, err := json.Marshal(r.links)
+				if err != nil || len(data)+len(links)+2 > MaxSnapshotBytes {
+					return false
+				}
+				data = append(data, '\t')
+				data = append(data, links...)
+			}
 			data = append(data, '\n')
 			if len(r.children) > 0 && !write(r.children) {
 				return false
@@ -71,7 +82,7 @@ func (m *Memo) Restore(path string, data []byte) error {
 		return errSnapshot
 	}
 	h := history{leaves: make(map[string]*recipe)}
-	rest, count := string(data[2:]), 0
+	rest, count, lastLink := string(data[2:]), 0, 0
 	var read func([]recipe, int) bool
 	read = func(nodes []recipe, height int) bool {
 		for i := range nodes {
@@ -82,9 +93,24 @@ func (m *Memo) Restore(path string, data []byte) error {
 			}
 			rest = next
 			kind, text, _ := strings.Cut(line, "\t")
-			r.title, r.impact, _ = strings.Cut(text, "\t")
+			r.title, text, _ = strings.Cut(text, "\t")
+			impact, raw, linked := strings.Cut(text, "\t")
+			r.impact = impact
 			if !provider.ValidText(r.title, r.impact) {
 				return false
+			}
+			if linked {
+				// Even six fully escaped 96-character notes fit in 4 KiB.
+				if len(raw) > 4096 || !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &r.links) != nil ||
+					len(r.links) == 0 || len(r.links) > provider.MaxLinks {
+					return false
+				}
+				for _, l := range r.links {
+					if !l.Valid(maxBlocks) {
+						return false
+					}
+					lastLink = max(lastLink, l.ID)
+				}
 			}
 			if len(kind) == 1 && kind[0] >= '2' && kind[0] <= '4' {
 				if height == maxTreeHeight {
@@ -106,7 +132,7 @@ func (m *Memo) Restore(path string, data []byte) error {
 		return true
 	}
 	h.roots = make([]recipe, data[0]-'0')
-	if !read(h.roots, 0) || rest != "" {
+	if !read(h.roots, 0) || rest != "" || lastLink > count {
 		return errSnapshot
 	}
 	m.setHistory(path, h)

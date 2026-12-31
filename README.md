@@ -56,6 +56,15 @@ WebView2 不可用时，Diffrail 会改用默认浏览器。Linux 和 macOS 也�
 - 目录导入会过滤常见凭据、依赖、构建目录和二进制文件。它有独立的过滤规则，可能包含 `.gitignore` 忽略的其他文件。请检查文件清单和跳过数。比较时遇到无法提取的文件，会跳过对应的一对。
 - 每侧输入和生成的差异各限 32 MiB。合并后最多 1 万个文件路径，生成的差异或单个文本最多约 50 万行。通过文件夹图标导入的内容仅保留在本机内存，同一进程最多同时保留 4 个已打开的导入视图，2 小时无访问后释放。修改原文件后重新打开即可读取新版本。
 
+## 从论文的论点读到实验
+
+打开单篇文档，点 **按主题查看**，勾选 **论文模式**。比如作者说「缩小模型能加快推理」，可以展开 **论据与出处**，从引言里的主张跳到方法、实验数据和局限，检查加速是否只在某种硬件或批量大小下成立。多个论点可以共用同一张表。点短注定位提取的原文，点页码查看原版 PDF。
+
+- **控制用量**。快速抽样可能漏掉证据，也可能只能定位到较大的候选段落。智能概览先估算，能放下时一次读完可读正文。逐块总结为每块生成短摘要，长文用短摘要和引用编号跨批归纳。层级最多四层。论文与普通阅读的缓存分开。
+- **核对出处**。模型提出关联，本机用材料编号绑定章节和行号，另按图表编号、图注及 LaTeX 标签查找引用。未找到出处只表示本次没有建立关联。模型和本机匹配都可能出错，请对照原文核实。
+- **原版 PDF**。本机除了 `pdftotext`，还需在 PATH 上提供 `pdftocairo` 或 `pdftoppm`。工具栏的 **PDF** 可直接翻页、缩放，无需密钥。按需渲染原页，能唯一匹配时高亮相关文字，否则只定位到物理页。无整篇扫描件 OCR。
+- **读图**。在 PDF 论文会话中打开原页，点 **读图**，调整选区并检查预览和附带文字。可在同一接口填写视觉模型名，留空沿用当前模型。只有点 **确认发送裁图** 才发送这一张图和所示上下文。像素内容没有自动脱敏，请检查图中敏感信息。模型需支持图片输入，用量单列，不计入文字摘要预算。相同裁图和上下文可复用结果，开启跨会话缓存后只保存读图结论和指纹。
+
 ## DeepSeek Harness 插件
 
 解压 [Windows 便携包](https://github.com/lvdousha26/diffrail/releases/latest/download/diffrail-windows-amd64.zip)，从解压目录运行以下命令。
@@ -164,7 +173,7 @@ node --test tests/diff.test.mjs tests/summary-tree.test.mjs tests/hover.test.mjs
 node --test tests/browser.cjs tests/summary.cjs tests/full.cjs tests/hover.cjs tests/commits.cjs tests/depth.cjs tests/consent.cjs
 node --test tests/imports.cjs tests/reading-summary.cjs "plugins/dsh/test/*.test.js"
 node --test tests/small-tree.cjs tests/navigation.cjs tests/cache.cjs tests/questions.cjs tests/risks.cjs tests/profile.cjs
-node --test tests/rail.cjs tests/lazy.cjs tests/smart.cjs
+node --test tests/rail.cjs tests/lazy.cjs tests/smart.cjs tests/paper.cjs
 ```
 
 [MIT 许可证](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.txt)

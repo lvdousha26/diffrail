@@ -38,6 +38,24 @@ func TestVisibleRelationships(t *testing.T) {
 	}
 }
 
+func TestFigureHintsUseOnlyInputIDs(t *testing.T) {
+	items := []Signals{
+		Figures([]string{"Fig. 2", "Fig. 2", "fig:private"}),
+		Figures([]string{"Table 2"}),
+		Figures([]string{"Fig. 2"}),
+		Figures([]string{"fig:private"}),
+	}
+	if got := Hints(items); !slices.Equal(got, []string{"figure #3, figure #4", "", "", ""}) {
+		t.Fatalf("unexpected links or leaked caption: %q", got)
+	}
+	if got := Order(items); !slices.Equal(got, []int{0, 2, 3, 1}) {
+		t.Fatalf("unrelated table displaced a figure citation: %v", got)
+	}
+	if hint := Hints([]Signals{Union(items[1:]), items[0]})[0]; hint != "figure #2" {
+		t.Fatalf("lost figure at merge: %q", hint)
+	}
+}
+
 func TestNoSpuriousLinks(t *testing.T) {
 	items := []Signals{
 		Extract("auth.go", "", "+func ValidateOrder() {}"),

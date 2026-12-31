@@ -50,6 +50,7 @@ func (s *summarySession) topics(nodes []*full.Node, depth int) []topic {
 		s.nodes[id] = &summaryNode{depth: depth, sources: sources, children: n.Children, expandable: n.Detail.Expandable, title: n.Title, impact: n.Impact}
 		g := topic{ID: id, Title: n.Title, Impact: n.Impact, Detail: n.Detail}
 		g.locate(sources)
+		s.cite(&g, n.PaperLinks())
 		groups = append(groups, g)
 	}
 	return groups

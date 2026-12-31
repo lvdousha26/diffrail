@@ -6,14 +6,18 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/lvdousha26/diffrail/internal/affinity"
 	"github.com/lvdousha26/diffrail/internal/outline"
+	"github.com/lvdousha26/diffrail/internal/paper"
 	"github.com/lvdousha26/diffrail/internal/provider"
 	"github.com/lvdousha26/diffrail/internal/review"
 )
@@ -99,7 +103,13 @@ func (s *scan) flush(j *Job) error {
 	var err error
 	if j.treeRequest() {
 		cost, err = j.client.EstimateTree(j.lang, treeInput(s.items, s.nodes))
-	} else {
+		// A paper may fit the leaf prompt but not the extra citations
+		// and parent topics. Keep the leaf batch and merge separately.
+		if j.paper && errors.Is(err, provider.ErrWindow) {
+			j.Strategy = "batch"
+		}
+	}
+	if !j.treeRequest() {
 		cost, err = j.client.Estimate(j.lang, s.items, false)
 	}
 	if err != nil {
@@ -136,13 +146,24 @@ func (s *scan) add(j *Job, block outline.Block) error {
 	}
 	s.risks.Add(block)
 	n := &Node{Detail: block.Detail, scope: block.Scope, key: block.Key}
-	n.signals = affinity.Extract(outline.Redact(block.Detail.Path), block.Item.Label, block.Item.Evidence)
+	if j.paper {
+		// A static paper can repeat a passage verbatim. Include its input
+		// ordinal so a model-reordered tree reopens the same occurrence.
+		key := sha256.Sum256([]byte(strconv.Itoa(len(s.level)) + "\x00" + block.Key))
+		n.key = hex.EncodeToString(key[:])
+		n.signals = affinity.Figures(paper.FigureIDs(block.Item.Evidence))
+	} else {
+		n.signals = affinity.Extract(outline.Redact(block.Detail.Path), block.Item.Label, block.Item.Evidence)
+	}
 	s.level = append(s.level, n)
 	// The last completed tree survives churn in the general FIFO cache.
 	if r := j.prior.leaves[n.key]; r != nil {
 		n.Title, n.Impact = r.title, r.impact
 	} else if groups := j.memo.get(n.key); groups != nil {
 		n.Title, n.Impact = groups[0].Title, groups[0].Impact
+		if j.paper {
+			n.setLeafLinks(groups[0])
+		}
 	}
 	if n.Title != "" {
 		s.reused++
@@ -169,11 +190,15 @@ func (j *Job) Plan(ctx context.Context, repo *review.Repo, mode string, files []
 		return j.progress("ready"), nil
 	}
 	start := time.Now()
+	walk := outline.WalkBlocks
+	if j.paper {
+		walk = outline.WalkPaperBlocks
+	}
 	for j.Scanned < len(files) {
 		// The scan is append-only. Commit its new slice lengths only after
 		// the entire file passes Git's revision and UTF-8 checks.
 		next := j.scan
-		err := outline.WalkBlocks(ctx, repo, mode, files[j.Scanned], func(b outline.Block) error {
+		err := walk(ctx, repo, mode, files[j.Scanned], func(b outline.Block) error {
 			return next.add(j, b)
 		})
 		switch {
@@ -202,10 +227,14 @@ func (j *Job) Plan(ctx context.Context, repo *review.Repo, mode string, files []
 		return Progress{}, err
 	}
 	j.writer = nil
+	// Two separately summarized halves can return just two topics each.
+	// A paper still needs one merge that sees all four together, unless
+	// the whole tree has already been restored or generated in one call.
+	j.finalMerge = j.paper && j.Total > 1 && (j.reused < j.Total || len(j.prior.roots) == 0)
 	j.reuse()
 	// TREE's IDs refer to the original scan order. Only reorder independent
 	// leaves for display, or the inputs to a round of multiple merges.
-	if len(j.level) > provider.MaxItems || j.Total <= 4 && j.reused < j.Total {
+	if len(j.level) > provider.MaxItems || !j.treeRequest() && j.Total <= 4 && j.reused < j.Total {
 		j.level = relatedOrder(j.level)
 	}
 	if err := j.prepare(); err != nil {

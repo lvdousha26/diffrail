@@ -33,6 +33,9 @@ type directReview struct {
 	groups   []provider.Group
 	// When refreshing, one short unchanged topic can stand for several IDs.
 	members [][]int
+	// For a compacted paper topic, retain only the citations we included
+	// in that topic's short summary. Never guess a leaf from its position.
+	citations [][]provider.Link
 }
 
 type directSnapshot struct {
@@ -69,7 +72,7 @@ func (s *summarySession) planDirect(p full.Progress) (full.Progress, error) {
 		s.quick.mu.Lock()
 		previous := s.quick.last
 		s.quick.mu.Unlock()
-		if previous != nil {
+		if previous != nil && !s.paper {
 			cost = d.reuse(s, previous, cost)
 		}
 	}
@@ -118,6 +121,28 @@ func (d *directReview) original(ids []int) []int {
 	return original
 }
 
+func (d *directReview) originalLinks(links []provider.Link) []provider.Link {
+	if d.members == nil {
+		return links
+	}
+	var mapped []provider.Link
+	for _, link := range links {
+		i := link.ID - 1
+		if len(d.members[i]) == 1 {
+			link.ID = d.members[i][0]
+			mapped = append(mapped, link)
+			continue
+		}
+		for _, prior := range d.citations[i] {
+			if prior.Role == link.Role {
+				mapped = append(mapped, prior)
+				break
+			}
+		}
+	}
+	return mapped
+}
+
 func (d *directReview) compact(s *summarySession, stable []provider.Group, cost int) int {
 	if len(stable) == 0 {
 		return cost
@@ -125,6 +150,7 @@ func (d *directReview) compact(s *summarySession, stable []provider.Group, cost 
 	used := make([]bool, len(d.items))
 	var items []provider.Item
 	var members [][]int
+	var citations [][]provider.Link
 	reused := 0
 	for _, g := range stable {
 		for _, id := range g.IDs {
@@ -132,7 +158,16 @@ func (d *directReview) compact(s *summarySession, stable []provider.Group, cost 
 		}
 		ids := d.original(g.IDs)
 		reused += len(ids)
-		items = append(items, provider.Item{ID: len(items) + 1, Label: "[summary] " + g.Title, Evidence: g.Impact})
+		item := provider.Item{ID: len(items) + 1, Label: "[summary] " + g.Title, Evidence: g.Impact}
+		var carried []provider.Link
+		for _, ref := range d.originalLinks(g.Links) {
+			if slices.Contains(ids, ref.ID) && !slices.ContainsFunc(carried, func(l provider.Link) bool { return l.Role == ref.Role }) {
+				item.Evidence += "\n" + ref.Role + " " + ref.Note
+				carried = append(carried, ref)
+			}
+		}
+		citations = append(citations, carried)
+		items = append(items, item)
 		members = append(members, ids)
 	}
 	for i, item := range d.items {
@@ -145,6 +180,11 @@ func (d *directReview) compact(s *summarySession, stable []provider.Group, cost 
 			}
 			item.ID = len(items) + 1
 			items = append(items, item)
+			var carried []provider.Link
+			if d.citations != nil {
+				carried = d.citations[i]
+			}
+			citations = append(citations, carried)
 			members = append(members, d.original([]int{i + 1}))
 		}
 	}
@@ -155,7 +195,7 @@ func (d *directReview) compact(s *summarySession, stable []provider.Group, cost 
 	if !fits || d.Calls == 0 && next >= cost {
 		return cost
 	}
-	d.members, d.items, d.Reused = members, items, reused
+	d.members, d.items, d.Reused, d.citations = members, items, reused, citations
 	return next
 }
 
@@ -190,6 +230,7 @@ func (s *summarySession) directStep(ctx context.Context, q summaryQuery) (full.P
 		d.groups = result.Groups
 		for i, g := range d.groups {
 			d.groups[i].IDs = d.original(g.IDs)
+			d.groups[i].Links = d.originalLinks(g.Links)
 		}
 		s.savePartition(ctx, d.hash, d.groups)
 	}
@@ -201,7 +242,7 @@ func (s *summarySession) directStep(ctx context.Context, q summaryQuery) (full.P
 	s.quick.last = &directSnapshot{keys, d.groups}
 	s.quick.mu.Unlock()
 	d.Phase, d.Error, d.Covered, d.NextCost, d.Failed = "done", "", d.Total, 0, 0
-	d.members, d.items = nil, nil
+	d.members, d.items, d.citations = nil, nil, nil
 	return d.Progress, nil
 }
 
@@ -220,6 +261,12 @@ func (s *summarySession) directTopics(evidence []full.Evidence, groups []provide
 		s.nodes[id] = &summaryNode{depth: depth, sources: sources, evidence: child, expandable: detail.Expandable, title: g.Title, impact: g.Impact}
 		t := topic{ID: id, Title: g.Title, Impact: g.Impact, Detail: detail}
 		t.locate(sources)
+		if s.paper {
+			s.cite(&t, mapLinks(g, len(evidence), func(id int) outline.Scope {
+				_, one := full.DirectSources(evidence[id-1 : id])
+				return one[0]
+			}))
+		}
 		out = append(out, t)
 	}
 	return out
